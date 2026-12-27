@@ -1,0 +1,70 @@
+name: Build and Release Perch
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag to attach release assets to"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -X utf8 tests/test_perch_core.py
+
+      - name: Build Windows portable bundle (zero Python/runtime install required)
+        run: python -X utf8 packaging/build_portable.py --self-contained
+
+      - name: Generate SHA256SUMS
+        shell: pwsh
+        run: |
+          Get-FileHash -Path dist/*.zip -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
+          } | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish or Update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          $isPre = $env:TAG -like "*-*"
+          $notesFile = "docs/releases/$($env:TAG).md"
+          $exists = $true
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            $hasZip = (gh release view $env:TAG --json assets -q '.assets[].name' 2>$null) -contains 'Perch-win-x64-standalone.zip'
+            if (-not $hasZip) {
+              gh release upload $env:TAG dist\Perch-win-x64-standalone.zip --clobber
+            } else {
+              Write-Host "Release $env:TAG already has Perch-win-x64-standalone.zip; skipping overwrite to preserve SHA256SUMS consistency."
+            }
+          } else {
+            $argsList = @("release", "create", $env:TAG, "dist\Perch-win-x64-standalone.zip", "dist\SHA256SUMS.txt", "--title", "Perch $($env:TAG)", "--verify-tag")
+            if (Test-Path $notesFile) { $argsList += @("--notes-file", $notesFile) } else { $argsList += "--generate-notes" }
+            if ($isPre) { $argsList += "--prerelease" } else { $argsList += "--latest" }
+            & gh @argsList
+          }

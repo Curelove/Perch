@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Perch</title>
+  <script>
+    // 首帧前套用上次主题，避免深色模式启动时白闪
+    try {
+      var t = localStorage.getItem('perch.theme');
+      if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- 单色线性图标集（1.75 线宽，currentColor） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L11.7 6"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 1 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.6 7.6 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.4M4 4v3.5h3.5"/><path d="M4 13a8 8 0 0 0 14.6 4.4M20 20v-3.5h-3.5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10"/><path d="M19.5 4.5 11 13"/><path d="M18 14v4a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 18V8a1.5 1.5 0 0 1 1.5-1.5h4"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m10.5 9.5 4 2.5-4 2.5z"/></symbol>
+      <symbol id="i-dynamic" viewBox="0 0 24 24"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8l-4.5 3v-3H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></symbol>
+      <symbol id="i-article" viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v12.5H7z"/><path d="M14 3.5V8h4.5M9.5 12.5h6M9.5 16h6"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3.5h6l-1 5 3.5 3.5h-11L10 8.5z"/><path d="M12 12v8.5"/></symbol>
+      <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 7 4.5 12 10 17"/><path d="M5 12h9a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 4 8.5 4.5L12 13 3.5 8.5z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5M3.5 16.5 12 21l8.5-4.5"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6L7 20v-3.5h-.5a2 2 0 0 1-2-2z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17.2v.3"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5.5v13M15 5.5v13"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5.5 11 6.5-11 6.5z"/></symbol>
+      <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2.5v2.5M20 14v.01M14 20h.01M17 17.5V20h3v-3"/></symbol>
+      <symbol id="i-rss" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8"/><circle cx="6" cy="18" r="1.3"/></symbol>
+      <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m4.5 7 7.5 6 7.5-6"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M10 5.4A6 6 0 0 1 18 11v3.5M6 10.5v6l-1.5 2h12.5M10 20.5a2.2 2.2 0 0 0 4 0M3.5 3.5l17 17"/></symbol>
+      <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app" id="app" data-view="list">
+    <!-- 顶栏：品牌 + 粘贴开蹲 + 常用入口 -->
+    <header class="topbar">
+      <div class="brand" title="Perch · B站蹲更雷达">
+        <svg class="brand-mark" viewBox="0 0 512 512" aria-hidden="true">
+          <rect x="28" y="28" width="456" height="456" rx="112" fill="var(--accent)"/>
+          <path d="M292 122 A76 76 0 0 1 384 198" fill="none" stroke="#FFE8D6" stroke-width="26" stroke-linecap="round" opacity="0.55"/>
+          <path d="M298 164 A42 42 0 0 1 344 206" fill="none" stroke="#FFFDF8" stroke-width="26" stroke-linecap="round" opacity="0.92"/>
+          <path d="M108 380 Q256 356 404 378" fill="none" stroke="#F7D5B9" stroke-width="26" stroke-linecap="round"/>
+          <path d="M148 352 C146 254 202 182 282 182 C324 182 354 210 356 248 L392 260 L352 280 C342 330 296 362 232 364 L132 384 Z" fill="#FFFDF8"/>
+          <circle cx="302" cy="236" r="15" fill="#2A1E1B"/>
+        </svg>
+        <span class="brand-name">Perch</span>
+      </div>
+
+      <div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="功能分区">
+        <button type="button" role="tab" class="mode-tab is-on" data-action="switch-tab" data-tab="video" aria-selected="true">蹲视频<em id="video-tab-badge"></em></button>
+        <button type="button" role="tab" class="mode-tab" data-action="switch-tab" data-tab="pm" aria-selected="false">蹲私信<em id="pm-tab-badge"></em></button>
+      </div>
+
+      <form class="paste" id="paste-form" autocomplete="off">
+        <svg class="ico paste-ico"><use href="#i-link"/></svg>
+        <input id="paste-input" type="text" spellcheck="false"
+               placeholder="粘贴 B 站视频、动态或专栏链接，按回车开始蹲"
+               aria-label="粘贴 B 站链接">
+        <span class="paste-kind" id="paste-kind" hidden></span>
+        <button class="btn btn-primary paste-go" id="paste-go" type="submit">
+          <span class="paste-go-text">开蹲</span>
+        </button>
+      </form>
+
+      <nav class="top-actions" aria-label="常用入口">
+        <button class="tbtn" type="button" data-action="open-drawer" data-drawer="fav" title="同步收藏夹">
+          <svg class="ico"><use href="#i-star"/></svg><span class="tbtn-label">同步收藏夹</span>
+        </button>
+        <button class="tbtn" type="button" data-action="open-drawer" data-drawer="notify" title="提醒设置">
+          <svg class="ico"><use href="#i-bell"/></svg><span class="tbtn-label">提醒设置</span>
+          <span class="tbtn-dot" id="notify-dot" hidden></span>
+        </button>
+        <button class="tbtn" type="button" data-action="open-drawer" data-drawer="settings" title="设置">
+          <svg class="ico"><use href="#i-gear"/></svg><span class="tbtn-label">设置</span>
+        </button>
+        <span class="top-sep" aria-hidden="true"></span>
+        <button class="tbtn tbtn-auth" type="button" id="auth-btn" data-action="open-login" title="登录 B 站（可选）">
+          <svg class="ico"><use href="#i-user"/></svg><span class="tbtn-label">登录 B 站（可选）</span>
+        </button>
+        <button class="tbtn tbtn-icon" type="button" id="theme-btn" data-action="toggle-theme" title="切换深色 / 浅色">
+          <svg class="ico"><use href="#i-moon"/></svg>
+        </button>
+      </nav>
+    </header>
+
+    <!-- 温和提示条（限流冷却 / 已暂停 / 连接中断 / 登录过期） -->
+    <div class="banners" id="banners" aria-live="polite"></div>
+
+    <main class="main" id="video-main">
+      <!-- 左侧清单 -->
+      <section class="list-pane" aria-label="蹲守清单">
+        <div class="list-head">
+          <div class="seg" id="filter-seg" role="tablist" aria-label="筛选">
+            <button type="button" role="tab" data-filter="watching">正在蹲<em></em></button>
+            <button type="button" role="tab" data-filter="unread">有更新<em></em></button>
+            <button type="button" role="tab" data-filter="found">已蹲到<em></em></button>
+            <button type="button" role="tab" data-filter="all">全部<em></em></button>
+          </div>
+          <div class="list-tools">
+            <label class="search">
+              <svg class="ico"><use href="#i-search"/></svg>
+              <input id="list-search" type="search" placeholder="搜标题、UP 主或备注" aria-label="搜索清单">
+            </label>
+            <button class="icon-btn" type="button" id="scan-all-btn" data-action="scan-all" title="全部检查一遍">
+              <svg class="ico"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="list-scroll" id="list-scroll">
+          <ul class="tlist" id="tlist" aria-live="polite"></ul>
+        </div>
+        <footer class="list-foot" id="list-foot"></footer>
+      </section>
+
+      <!-- 右侧详情 -->
+      <section class="detail-pane" id="detail-pane" aria-label="详情"></section>
+    </main>
+
+    <!-- 蹲私信独立分区 -->
+    <main class="main pm-main" id="pm-main" hidden aria-label="蹲私信"></main>
+  </div>
+
+  <!-- 抽屉（收藏夹 / 提醒 / 设置） -->
+  <div class="scrim" id="drawer-scrim" hidden data-action="close-drawer"></div>
+  <aside class="drawer" id="drawer" hidden aria-modal="true" role="dialog"></aside>
+
+  <!-- 弹窗（扫码登录 / 二次确认） -->
+  <div class="modal-layer" id="modal-layer" hidden>
+    <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- 看大图 -->
+  <div class="lightbox" id="lightbox" hidden></div>
+
+  <!-- 浮层提示 -->
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- 浮动小菜单 -->
+  <div class="popmenu" id="popmenu" hidden role="menu"></div>
+
+  <script src="/app.js"></script>
+  <script src="/pm.js"></script>
+</body>
+</html>
