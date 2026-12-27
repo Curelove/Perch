@@ -195,9 +195,13 @@ def push_host_toast_event(
     avatar_url: str = "",
     tags: list[str] | None = None,
     force_bypass_dnd: bool = False,
+    db_path: Path | None = None,
 ) -> dict | None:
     global _HOST_EVENT_SEQ
-    settings = db.get_settings()
+    try:
+        settings = db.get_settings(db_path)
+    except Exception:
+        settings = dict(db.DEFAULT_SETTINGS)
     if not force_bypass_dnd and settings.get("desktop_dnd"):
         return None
     with _HOST_EVENT_LOCK:
@@ -500,6 +504,7 @@ def _send_desktop_toast(cfg: dict, digest: dict) -> dict:
         avatar_url=str(digest.get("avatar_url") or ""),
         tags=list(digest.get("tags") or []),
         force_bypass_dnd=bool(digest.get("is_test")),
+        db_path=digest.get("_db_path"),
     )
     if ev is None:
         return {"ok": True, "detail": "桌面弹窗当前处于免打扰，已静默记录"}
@@ -1080,6 +1085,7 @@ def flush_pending_notifications(db_path: Path | None = None, *, dry_run: bool = 
         if not ch_signals:
             continue
         digest = format_digest(ch_signals, tmap)
+        digest["_db_path"] = db_path
         res = dispatch_channel(ch, digest)
         ok = bool(res.get("ok"))
         err = str(res.get("error") or "")
@@ -1199,6 +1205,7 @@ def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool
         if not ch_msgs:
             continue
         digest = format_pm_digest(ch_msgs, rmap)
+        digest["_db_path"] = db_path
         res = dispatch_channel(ch, digest)
         ok = bool(res.get("ok"))
         err = str(res.get("error") or "")
