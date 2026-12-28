@@ -441,6 +441,14 @@ class PerchHandler(BaseHTTPRequestHandler):
         try:
             body = _read_body_json(self)
 
+            if path == "/api/app-update":
+                from . import app_update
+                if self.headers.get_content_type() != "application/json" or self.server.server_address[0] not in ("127.0.0.1", "::1"):
+                    self._send_json({"ok": False, "error": "仅限本机客户端"}, status=403)
+                    return
+                self._send_json(app_update.handle(body))
+                return
+
             if path == "/api/targets":
                 raw_input = str(body.get("input") or body.get("url") or body.get("bvid") or "").strip()
                 watch_note = str(body.get("watch_note") or "").strip()

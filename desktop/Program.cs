@@ -624,6 +624,29 @@ public sealed class PerchForm : Form
         s.IsZoomControlEnabled = true;
 
         bool LocalPage(Uri uri) => uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port == _activePort;
+        _webView.CoreWebView2.WebMessageReceived += (_, e) =>
+        {
+            if (_reallyExiting || !Uri.TryCreate(e.Source, UriKind.Absolute, out var origin) || !LocalPage(origin)) return;
+            string msg;
+            try { msg = e.TryGetWebMessageAsString(); } catch { return; }
+            const string prefix = "perch-update:";
+            if (!msg.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(msg.Substring(prefix.Length), "N", out var id)) return;
+            string folder = Path.Combine(_appDir, ".perch-update-" + id.ToString("N"));
+            if (!Directory.Exists(folder) || Directory.Exists(Path.Combine(_appDir,".git"))) return;
+            try
+            {
+                var run = new ProcessStartInfo(Path.Combine(folder, "helper", "python.exe")) {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder
+                };
+                run.ArgumentList.Add("-I");
+                run.ArgumentList.Add("-B");
+                run.ArgumentList.Add(Path.Combine(folder, "apply.py"));
+                run.ArgumentList.Add(Environment.ProcessId.ToString());
+                if (Process.Start(run) != null) ExitApplication();
+            }
+            catch (Exception) { MessageBox.Show(this,"未能启动安装程序，请检查文件夹权限。","Perch"); }
+        };
         _webView.CoreWebView2.NavigationStarting += (_, e) =>
         {
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !LocalPage(uri)) e.Cancel = true;
@@ -701,6 +724,7 @@ public sealed class PerchForm : Form
         psi.ArgumentList.Add("--port");
         psi.ArgumentList.Add(port.ToString());
         psi.Environment["PYTHONUTF8"] = "1";
+        psi.Environment["PERCH_DESKTOP_HOST"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
 
         AppendLog($"[{DateTime.Now:HH:mm:ss}] Spawning: {pyExe} {cliScript} serve --port {port}");

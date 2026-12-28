@@ -1,21 +1,21 @@
 # Perch
 
-[![Release](https://img.shields.io/badge/release-v2.0.0-D96B43?style=flat-square)](https://github.com/Curelove/Perch/releases/latest)
+[![Release](https://img.shields.io/badge/release-v2.1.0-D96B43?style=flat-square)](https://github.com/Curelove/Perch/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Docker-3B6A7E?style=flat-square)](https://github.com/Curelove/Perch/releases)
 [![Privacy](https://img.shields.io/badge/privacy-Pure%20Local%20%26%20Read--Only-4E7A61?style=flat-square)](SECURITY.md)
 [![License](https://img.shields.io/badge/license-MIT-555555?style=flat-square)](LICENSE)
 
-**安静常驻的开源 B 站蹲更与只读私信筛选工具**——当 UP 主说「整理好放评论区」「代码链接晚点贴置顶」「改简介补网盘」时，Perch 在本地安静替你盯着，有动静第一时间弹窗或推到手机；扫码登录后还可解锁「**蹲私信**」独立分区，等特定好友回复或从海量私信里捞出商单、约稿与高价值消息。
+**安静常驻的开源 B 站蹲更与只读私信筛选工具**——当 UP 主说「整理好放评论区」「代码链接晚点贴置顶」「改简介补网盘」时，Perch 在本地安静替你盯着，发现变化后按设置提醒你；扫码登录后还可解锁「**蹲私信**」独立分区，等特定好友回复或从海量私信里捞出商单、约稿与高价值消息。
 
 ---
 
 ## 直接下载（正式版）
 
 - **Windows 桌面便携版（推荐 · 零 Python / 零运行库安装）**：[Perch-win-x64-standalone.zip](https://github.com/Curelove/Perch/releases/latest/download/Perch-win-x64-standalone.zip)（解压后双击 `Perch.exe` 直接运行，常驻系统托盘）
-- **Android 原生轻量版（无需连接电脑）**：[Perch-android-v2.0.0.apk](https://github.com/Curelove/Perch/releases/latest/download/Perch-android-v2.0.0.apk)（支持 B 站客户端一键「**分享 → 用 Perch 蹲更**」与系统原生通知栏提醒）
+- **Android 原生轻量版（无需连接电脑）**：[Perch-android-v2.1.0.apk](https://github.com/Curelove/Perch/releases/latest/download/Perch-android-v2.1.0.apk)（支持 B 站客户端一键「**分享 → 用 Perch 蹲更**」与系统原生通知栏提醒）
 - **安装包校验文件**：[SHA256SUMS.txt](https://github.com/Curelove/Perch/releases/latest/download/SHA256SUMS.txt) · [查看全部 Releases](https://github.com/Curelove/Perch/releases)
 
-> 当前为 `v2.0.0` 正式版，欢迎在 [Issues](https://github.com/Curelove/Perch/issues) 反馈任何问题或想要的功能。
+> 当前为 `v2.1.0` 正式版，欢迎在 [Issues](https://github.com/Curelove/Perch/issues) 反馈任何问题或想要的功能。
 
 ---
 
@@ -75,11 +75,21 @@ Perch 把这些「**以单条视频/动态/私信条件为中心**」的精准�
 2. 双击 **`Perch.exe`** 启动（无需安装 Python 或 .NET；仅依赖 Windows 10/11 自带的 WebView2）。
 3. 把想蹲的 B 站视频链接粘进顶部输入框回车，或在「同步收藏夹」里填上你的昵称/UID 勾选公开收藏夹即可。
 
+### 软件更新
+
+有新版时，点首页「查看更新」。Windows 选择「更新并重启」，Android 选择「下载并安装」并在系统安装页确认。检查更新不会弹窗或自动安装。只从 GitHub 获取公开版本信息和对应安装包，应用不会把清单、登录信息或私信提交给 GitHub。
+
+「忽略本次」只隐藏当前版本。选择「忽略所有更新」后，首页不再展示更新，也会停止自动检查。要恢复，打开齿轮「设置 → 软件更新 → 重新开启软件更新」。
+
+Windows 便携包需解压在可写目录。更新会先核对 SHA-256 和内置运行环境，再备份旧程序文件并尝试重启。替换失败会尝试回滚。清单、个人设置和 portable.flag 保留。源码、Docker 部署请通过原部署方式升级。
+
 ### Android 手机 / 平板端（独立运行）
 
-1. 在手机或平板下载上方 `Perch-android-v2.0.0.apk` 并安装（首次安装允许此来源安装未知应用）。
-2. 打开 Perch，授权通知权限（建议在系统电池设置里将 Perch 设为「不受限制 / 允许后台运行」，确保锁屏后台按期检查）。
-3. 以后在 B 站 App 刷到想蹲的视频，点「**分享 → 更多 → 用 Perch 蹲更**」即可一键入队；也可直接打开 App 粘贴链接或扫码开启只读蹲私信。
+1. 在手机或平板下载上方 `Perch-android-v2.1.0.apk` 并安装（首次安装允许此来源安装未知应用）。
+2. 打开 Perch，授权通知权限（建议在系统电池设置里将 Perch 设为「不受限制 / 允许后台运行」，后台执行时间由系统决定）。
+3. 以后在 B 站 App 刷到想蹲的视频，点「**分享 → 更多 → 用 Perch 蹲更**」即可一键入队；也可直接打开 App 粘贴视频链接或扫码开启只读蹲私信。
+
+安卓轻量版主要跟踪视频，提醒发到本机通知栏。动态、专栏和外部发送渠道请用 Windows 版。收藏夹每次只检查最近的一部分视频，Android 最多 20 条，Windows 最多 30 条。
 
 ### iPhone / iOS 用户怎么用？
 

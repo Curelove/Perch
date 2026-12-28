@@ -209,36 +209,72 @@ public final class ScannerEngine {
 
     public JSONObject pollAllWatching() {
         JSONArray targets = db.listTargetsWithCounts();
-        int checked = 0, totalNew = 0;
+        int checked = 0, totalNew = 0, failed = 0;
         for (int i = 0; i < targets.length(); i++) {
             JSONObject t = targets.optJSONObject(i);
             if (t == null || !"watching".equals(t.optString("status"))) continue;
             JSONObject r = scanTarget(t.optString("target_key"));
             checked++;
+            if (!r.optBoolean("ok")) failed++;
             totalNew += r.optInt("new_signals", 0);
             try { Thread.sleep(250); } catch (InterruptedException ignored) {}
         }
         JSONObject out = new JSONObject();
-        try { out.put("ok", true); out.put("checked", checked); out.put("new_signals", totalNew); } catch (Exception ignored) {}
+        try { out.put("ok", true); out.put("checked", checked); out.put("failed",failed); out.put("new_signals", totalNew); } catch (Exception ignored) {}
         return out;
     }
 
     public JSONArray lookupFavFolders(long uid, String ownerName) throws Exception {
         JSONArray list = bili.fetchUserFavFolders(uid);
+        return saveResults(uid,ownerName,"",list);
+    }
+
+    public JSONArray lookupOneFolder(String fid) throws Exception {
+        JSONObject info = bili.fetchFavFolderInfo(fid).getJSONObject("info");
+        JSONObject owner = info.getJSONObject("upper");
+        JSONObject folder = new JSONObject().put("media_id",fid).put("title",info.getString("title"))
+                .put("media_count",info.optInt("media_count")).put("is_public",(info.optInt("attr") & 1)==0);
+        return saveResults(owner.getLong("mid"),owner.optString("name"),fid,new JSONArray().put(folder));
+    }
+
+    private JSONArray saveResults(long uid, String ownerName, String fid, JSONArray list) throws Exception {
         SQLiteDatabase wdb = db.getWritableDatabase();
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject f = list.getJSONObject(i);
-            ContentValues cv = new ContentValues();
-            cv.put("media_id", f.getString("media_id"));
-            cv.put("owner_uid", uid);
-            cv.put("owner_name", ownerName == null ? "" : ownerName);
-            cv.put("title", f.getString("title"));
-            cv.put("media_count", f.optInt("media_count"));
-            cv.put("is_public", f.optBoolean("is_public", true) ? 1 : 0);
-            wdb.insertWithOnConflict("fav_folders", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
-            wdb.update("fav_folders", cv, "media_id = ?", new String[]{f.getString("media_id")});
+        JSONArray ids = new JSONArray();
+        wdb.beginTransaction();
+        try {
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject f = list.getJSONObject(i);
+                ContentValues cv = new ContentValues();
+                cv.put("media_id", f.getString("media_id"));
+                cv.put("owner_uid", uid);
+                cv.put("owner_name", ownerName == null ? "" : ownerName);
+                cv.put("title", f.getString("title"));
+                cv.put("media_count", f.optInt("media_count"));
+                cv.put("is_public", f.optBoolean("is_public", true) ? 1 : 0);
+                wdb.insertWithOnConflict("fav_folders", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                wdb.update("fav_folders", cv, "media_id = ?", new String[]{f.getString("media_id")});
+            }
+            for (int i=0; i<list.length(); i++) ids.put(list.getJSONObject(i).getString("media_id"));
+            db.updateSettings(new JSONObject().put("fav_lookup_uid",String.valueOf(uid))
+                    .put("fav_lookup_name",ownerName).put("fav_lookup_fid",fid).put("fav_result_ids",ids));
+            JSONArray results = folders(false);
+            wdb.setTransactionSuccessful();
+            return results;
+        } finally { wdb.endTransaction(); }
+    }
+
+    public JSONArray folders(boolean enabledOnly) throws Exception {
+        JSONObject s = db.getSettings();
+        JSONArray ids = s.optJSONArray("fav_result_ids"), all = db.listFavFolders(), out = new JSONArray();
+        java.util.Set<String> visible = new java.util.HashSet<>();
+        if (ids != null) for (int i=0; i<ids.length(); i++) visible.add(ids.optString(i));
+        for (int i=0;i<all.length();i++) {
+            JSONObject f = all.getJSONObject(i);
+            if (enabledOnly ? f.optBoolean("enabled") :
+                (f.optLong("owner_uid") == s.optLong("fav_lookup_uid",-1) && visible.contains(f.optString("media_id"))))
+                out.put(f);
         }
-        return db.listFavFolders();
+        return out;
     }
 
     public JSONObject syncEnabledFavFolders() {
@@ -267,6 +303,9 @@ public final class ScannerEngine {
                 cv.put("last_error", "");
                 db.getWritableDatabase().update("fav_folders", cv, "media_id = ?", new String[]{fid});
             } catch (Exception e) {
+                ContentValues cv = new ContentValues();
+                cv.put("last_error",e.getMessage());
+                db.getWritableDatabase().update("fav_folders",cv,"media_id = ?",new String[]{fid});
                 errors.put(e.getMessage());
             }
         }

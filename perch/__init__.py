@@ -4,5 +4,5 @@ from __future__ import annotations
 
 APP_NAME = "Perch"
 APP_TITLE = "Perch · B站蹲更雷达"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 SERVICE_SIGNATURE = "perch-bili-radar-v2"

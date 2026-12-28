@@ -42,12 +42,25 @@ public final class AndroidNotifier {
     }
 
     public void notifyTest() {
-        post(CH_VIDEO, "Perch · 测试提醒", "安卓端本地通知通道已连通！点一下可直达 Perch。", "", "", "");
+        if (!enabled()) throw new IllegalStateException("请先打开本机通知栏提醒");
+        if (!post(CH_VIDEO, "Perch · 测试提醒", "安卓端本地通知通道已连通！点一下可直达 Perch。", "", "", ""))
+            throw new IllegalStateException("请在系统设置中允许 Perch 发送通知");
     }
 
-    private void post(String channelId, String title, String body, String targetKey, String pmRuleId, String jumpUrl) {
-        if (nm == null) return;
+    private boolean enabled() {
+        org.json.JSONArray list = PerchApp.get().db.listNotifyChannels();
+        for (int i=0; i<list.length(); i++) {
+            org.json.JSONObject ch = list.optJSONObject(i);
+            if (ch != null && "desktop_toast".equals(ch.optString("id"))) return ch.optBoolean("enabled");
+        }
+        return false;
+    }
+
+    private boolean post(String channelId, String title, String body, String targetKey, String pmRuleId, String jumpUrl) {
         try {
+            if (nm == null || !enabled() || !nm.areNotificationsEnabled()) return false;
+            NotificationChannel channel = nm.getNotificationChannel(channelId);
+            if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
             Intent intent = new Intent(ctx, MainActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             if (targetKey != null && !targetKey.isEmpty()) intent.putExtra("focus", targetKey);
@@ -66,6 +79,7 @@ public final class AndroidNotifier {
                     .setAutoCancel(true)
                     .setContentIntent(pi);
             nm.notify(nid.incrementAndGet(), b.build());
-        } catch (Exception ignored) {}
+            return true;
+        } catch (Exception ignored) { return false; }
     }
 }

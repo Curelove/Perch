@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.curelove.perch"
-    android:versionCode="2"
-    android:versionName="2.0.0">
+    android:versionCode="3"
+    android:versionName="2.1.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".PerchApp"
@@ -36,6 +38,9 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <provider android:name=".UpdateProvider" android:authorities="io.github.curelove.perch.updates"
+            android:exported="false" android:grantUriPermissions="true" />
 
         <service
             android:name=".PerchPollJobService"

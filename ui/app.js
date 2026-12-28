@@ -63,7 +63,7 @@
 
   // ---------- 请求 ----------
   async function api(path, opts = {}) {
-    const { method = 'GET', body, timeout = 25000 } = opts;
+    const { method = 'GET', body = method === 'POST' ? {} : undefined, timeout = 25000 } = opts;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     let res;
@@ -369,6 +369,8 @@
     S.bootError = '';
     S.version = b.version || '';
     S.isAndroid = b.service === 'perch-android-v2';
+    if (S.isAndroid) el.pasteInput.placeholder = '粘贴 B 站视频链接或 BV 号';
+    if (first) setTimeout(() => updateApp('auto'), 0);
     S.dataDir = b.data_dir || '';
     S.targets = Array.isArray(b.targets) ? b.targets : [];
     S.pmRules = Array.isArray(b.pm_rules) ? b.pm_rules : [];
@@ -573,6 +575,7 @@
   function switchTab(tab) {
     const next = tab === 'pm' ? 'pm' : 'video';
     S.activeTab = next;
+    renderBanners();
     if (el.videoMain) el.videoMain.hidden = next !== 'video';
     if (el.pmMain) el.pmMain.hidden = next !== 'pm';
     if (el.pasteForm) el.pasteForm.style.visibility = next === 'video' ? '' : 'hidden';
@@ -585,6 +588,10 @@
   // =========================================================
   function renderBanners() {
     const out = [];
+    const u = S.release;
+    if (S.activeTab !== 'pm' && u && !u.off && u.newer && !u.ignored) {
+      out.push('<div class="banner app-release">'+icon('refresh')+'<span class="banner-text">Perch <b>v'+esc(u.latest)+'</b> 已发布</span><button type="button" class="btn btn-sm" data-action="open-drawer" data-drawer="settings">查看更新</button></div>');
+    }
     if (S.offline) {
       out.push(`<div class="banner is-danger">${icon('alert')}<span class="banner-text">暂时连不上 Perch 本地服务，正在自动重试…</span><button class="btn btn-sm" data-action="retry-boot">重试</button></div>`);
     }
@@ -713,7 +720,8 @@
       const last = lp ? (lp.finished_at || lp.started_at) : 0;
       const parts = [];
       if (last) parts.push(`上次检查 ${relTime(last)}`);
-      parts.push(`每 ${st.poll_interval_min || 20} 分钟自动看一次`);
+      if (S.isAndroid) parts.push('后台检查由安卓系统调度');
+      else parts.push(`每 ${st.poll_interval_min || 20} 分钟自动看一次`);
       text = parts.join(' · ');
     }
     el.listFoot.innerHTML = `<i class="dot ${dot}"></i><span title="${esc(text)}">${esc(text)}</span>`;
@@ -746,6 +754,7 @@
       const n = (r.poll && (r.poll.new_signals || 0)) || 0;
       const skipped = r.poll && r.poll.skipped;
       if (skipped === 'cooldown' || (S.cooldownUntil && S.cooldownUntil > Date.now())) toast('B 站正在限流，稍后会自动继续', 'info');
+      else if (r.poll?.failed) toast('有 ' + r.poll.failed + ' 条未查成功，请查看详情后重试', 'err');
       else if (n > 0) toast(`检查完毕，蹲到 ${n} 条新动静`, 'ok');
       else toast('检查完毕，暂时没有新动静', 'ok');
     } catch (e) {
@@ -1668,12 +1677,12 @@
       : `<div class="dr-foot-hint">${icon('lock')}<span>如需同步私密收藏夹，可<button class="linkish" data-action="open-login">点此扫码登录（可选）</button>。</span></div>`;
 
     const body = `
-      ${S.isAndroid ? '' : `<div class="fav-tabs" role="group" aria-label="收藏夹范围">
+      <div class="fav-tabs" role="group" aria-label="收藏夹范围">
         <button data-action="fav-scope" data-scope="find" aria-pressed="${!F.synced}">查找</button>
         <button data-action="fav-scope" data-scope="synced" aria-pressed="${F.synced}">已同步 <span>${enabledCount}</span></button>
-      </div>`}
+      </div>
       ${F.synced ? '<p class="dr-lead">这里列出所有账号已开启同步的收藏夹。关闭后，已加入的视频会保留。</p>' : `
-      <p class="dr-lead">公开收藏夹无需登录。开启后，每次同步会检查最近收藏的 30 条视频。</p>
+      <p class="dr-lead">公开收藏夹无需登录。开启后，每次同步会检查最近收藏的 ${S.isAndroid ? 20 : 30} 条视频。</p>
       <form class="inline-form" id="fav-form" autocomplete="off">
         <input class="input" id="fav-q" placeholder="输 B 站昵称、UID、空间链接或含 fid 的收藏夹链接" value="${esc(F.lastQuery)}">
         <button class="btn btn-primary" type="submit" ${pending ? 'disabled' : ''}>${icon('search')}查找</button>
@@ -1682,10 +1691,10 @@
       ${who}
       ${folders ? `<div class="dr-sec" style="margin-top:12px">${folders}</div>` : ''}
       ${displayed.length || (F.synced && enabledCount) ? `<div class="dr-sec">
-        <div class="paper set-list">
+        ${S.isAndroid ? '' : `<div class="paper set-list">
           <div class="set-row"><div class="opt-text"><div class="opt-title">收藏夹里取消收藏的视频，自动暂停蹲守</div><div class="opt-desc">仅在能核对完整列表时生效。超过 30 条或列表不全时继续蹲守。</div></div>
             <button type="button" class="switch" role="switch" aria-checked="${st.fav_auto_pause_removed ? 'true' : 'false'}" data-action="set-toggle" data-key="fav_auto_pause_removed"></button></div>
-        </div>
+        </div>`}
         <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <button class="btn ${F.syncing ? 'is-busy' : ''}" data-action="fav-sync" ${enabledCount ? '' : 'disabled'}>${F.syncing ? '' : icon('refresh')}${F.syncing ? '正在同步…' : '同步所有账号已开启的收藏夹'}</button>
           <span class="muted" style="font-size:.84rem">${enabledCount ? `已开启 ${enabledCount} 个` : '打开右侧开关即可开始同步'}</span>
@@ -1911,6 +1920,7 @@
         <time title="${esc(fullDate(l.created_at))}">${esc(relTime(l.created_at))}</time></li>`).join('')}</ul>`
       : '<div class="muted" style="font-size:.88rem;padding:4px 0">还没有发送记录。</div>';
 
+    if (S.isAndroid) return drawerShell('提醒设置', '<div class="dr-sec">' + deskCard + '</div>');
     const body = `
       <div class="dr-sec">${deskCard}</div>
       <div class="dr-sec">
@@ -2032,7 +2042,7 @@
     if (S.drawer === 'notify') renderDrawer();
     try {
       await api(`/api/notifiers/${enc(id)}/test`, { method: 'POST', timeout: 45000 });
-      toast(id === 'desktop_toast' ? '测试弹窗已发出，看看屏幕右下角' : '测试提醒已发出，去手机上看看收到没有', 'ok', 4000);
+      toast(S.isAndroid ? '测试提醒已发出，请查看系统通知栏' : id === 'desktop_toast' ? '测试弹窗已发出，看看屏幕右下角' : '测试提醒已发出，去手机上看看收到没有', 'ok', 4000);
     } catch (e) {
       toast('测试没成功：' + e.message, 'err', 7000);
     }
@@ -2078,6 +2088,70 @@
   }
 
   // ---------- 设置 ----------
+  let releaseBusy = '', releaseMessage = '';
+  function releasePanel() {
+    const u = S.release || {};
+    const button = (act, name, main = false) => '<button type="button" class="btn btn-sm ' +
+      (main ? 'btn-primary' : '') + '" data-release="' + act + '" ' + (releaseBusy ? 'disabled' : '') + '>' + name + '</button>';
+    const version = esc(u.current || S.version || '');
+    let desc = u.off ? '已关闭。不会再检查或显示新版本。' :
+      u.newer ? (u.ignored ? '已忽略 v' : '可更新到 v') + esc(u.latest) :
+      (u.latest && !u.error ? '已是最新正式版' : '静默检查正式版，仅在首页显示提醒。');
+    let actions = '';
+    if (u.off) actions = button('on','重新开启软件更新',true);
+    else {
+      if (u.newer) {
+        desc += S.isAndroid ? ' · 下载后请在系统页面确认安装。' : ' · 安装后自动重启，保留本机数据。';
+        if (!u.manual) actions += button('install',S.isAndroid ? '下载并安装' : '更新并重启',true);
+        if (!u.ignored) actions += button('ignore','忽略本次');
+      }
+      actions += button('check','检查更新');
+      actions += button('off','忽略所有更新');
+      if (u.newer || u.error || releaseMessage) actions += button('page','GitHub 发布页');
+    }
+    const info = releaseBusy === 'install' ? '正在从 GitHub 下载并校验，请保持应用开启…' :
+        releaseBusy ? '正在检查…' : releaseMessage || (!u.off && u.error) || '';
+    return '<div class="opt-title">软件更新 <small>当前 v' + version +
+        '</small></div><div class="opt-desc">'+desc+'</div>' +
+        (info ? '<div class="release-note">'+esc(info)+'</div>' : '') +
+        '<div class="release-actions">'+actions+'</div>';
+  }
+
+  function paintRelease() {
+    renderBanners();
+    const panel = document.getElementById('app-release');
+    if (panel) panel.innerHTML = releasePanel();
+  }
+
+  async function updateApp(action) {
+    if (releaseBusy || !S.loaded) return;
+    if (action === 'page') return openUrl('https://github.com/Curelove/Perch/releases/latest');
+    releaseBusy = action;
+    releaseMessage = '';
+    paintRelease();
+    try {
+      const u = await api('/api/app-update', {method:'POST', body:{action,version:S.release?.latest || ''},
+                        timeout:action === 'install' ? 600000 : 50000});
+      S.release = u;
+      releaseMessage = u.note || '';
+      if (u.ready && action === 'install') {
+        if (!window.chrome?.webview) throw new Error('请在 Windows 客户端内更新。');
+        window.chrome.webview.postMessage('perch-update:' + u.ready);
+        releaseMessage = '已验证安装包，即将重启。';
+      }
+    } catch (e) { releaseMessage = e.message; }
+    finally { releaseBusy = ''; paintRelease(); }
+  }
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('#app-release [data-release]');
+    if (b) updateApp(b.dataset.release);
+  });
+  setInterval(() => { if (!document.hidden && !S.release?.off) updateApp('auto'); }, 900000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !S.release?.off) updateApp('auto');
+  });
+
   function settingsDrawerHTML() {
     const st = S.settings;
     const sw = (key) => `<button type="button" class="switch" role="switch" aria-checked="${st[key] ? 'true' : 'false'}" data-action="set-toggle" data-key="${key}"></button>`;
@@ -2096,13 +2170,14 @@
     const body = `
       <div class="dr-sec">
         <div class="paper set-list">
-          <div class="set-row"><div class="opt-text"><div class="opt-title">视频检查频率</div><div class="opt-desc">越频繁越及时，但太频繁可能被 B 站暂时限流</div></div>
+          <div id="app-release" class="set-row set-col" aria-live="polite">${releasePanel()}</div>
+${S.isAndroid ? '<div class="set-row"><div class="opt-text"><div class="opt-title">后台检查</div><div class="opt-desc">由安卓系统调度，省电模式可能延迟提醒。</div></div></div>' : `          <div class="set-row"><div class="opt-text"><div class="opt-title">视频检查频率</div><div class="opt-desc">越频繁越及时，但太频繁可能被 B 站暂时限流</div></div>
             <select class="select" data-action="set-select" data-key="poll_interval_min" data-num="1">${intervals.map((m) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${intervalLabel(m)}</option>`).join('')}</select></div>
           <div class="set-row"><div class="opt-text"><div class="opt-title">私信检查频率</div><div class="opt-desc">仅在已登录且有启用中的私信规则时运行，全程只读不标已读</div></div>
-            <select class="select" data-action="set-select" data-key="pm_poll_interval_min" data-num="1">${[1, 2, 5, 10, 15, 30].map((m) => `<option value="${m}" ${m === (Number(st.pm_poll_interval_min) || 2) ? 'selected' : ''}>每 ${m} 分钟</option>`).join('')}</select></div>
-          <div class="set-row"><div class="opt-text"><div class="opt-title">关闭窗口时最小化到托盘</div><div class="opt-desc">点右上角 × 后，Perch 会在屏幕右下角托盘里继续帮你蹲</div></div>${sw('close_to_tray')}</div>
-          <div class="set-row"><div class="opt-text"><div class="opt-title">提醒 UP 主的新动态</div><div class="opt-desc">UP 主发了新动态（比如补链接、预告下期）也提醒你</div></div>${sw('notify_up_dynamics')}</div>
-          <div class="set-row"><div class="opt-text"><div class="opt-title">提醒路人留下的链接</div><div class="opt-desc">评论区有人补发网盘、仓库链接或提取码时也提醒你</div></div>${sw('notify_community_links')}</div>
+            <select class="select" data-action="set-select" data-key="pm_poll_interval_min" data-num="1">${[1, 2, 5, 10, 15, 30].map((m) => `<option value="${m}" ${m === (Number(st.pm_poll_interval_min) || 2) ? 'selected' : ''}>每 ${m} 分钟</option>`).join('')}</select></div>`}
+          ${S.isAndroid ? '' : `<div class="set-row"><div class="opt-text"><div class="opt-title">关闭窗口时最小化到托盘</div><div class="opt-desc">点右上角 × 后，Perch 会在屏幕右下角托盘里继续帮你蹲</div></div>${sw('close_to_tray')}</div>`}
+${S.isAndroid ? '' : `          <div class="set-row"><div class="opt-text"><div class="opt-title">提醒 UP 主的新动态</div><div class="opt-desc">UP 主发了新动态（比如补链接、预告下期）也提醒你</div></div>${sw('notify_up_dynamics')}</div>
+          <div class="set-row"><div class="opt-text"><div class="opt-title">提醒路人留下的链接</div><div class="opt-desc">评论区有人补发网盘、仓库链接或提取码时也提醒你</div></div>${sw('notify_community_links')}</div>`}
           <div class="set-row"><div class="opt-text"><div class="opt-title">关键词预设</div><div class="opt-desc">${esc(defPreset ? defPreset.desc : '按你蹲的内容类型挑一个')}</div></div>
             <select class="select" data-action="set-preset">${presetOptions(st.default_preset, false)}</select></div>
           <div class="set-row"><div class="opt-text"><div class="opt-title">暂停自动检查</div><div class="opt-desc">暂停后不会定时检查；手动点「全部检查一遍」仍然可用</div></div>${sw('scheduler_paused')}</div>
@@ -2114,32 +2189,32 @@
       <details class="paper fold fold-card" id="adv-fold" ${S.advOpen ? 'open' : ''}>
         <summary>${icon('chevron', 'chev')}高级选项<span class="muted" style="font-weight:400;font-size:.84rem">一般不用动</span></summary>
         <div class="fold-body">
-          <div class="set-row set-col" style="border-top:1px solid var(--line)"><div class="opt-text"><div class="opt-title">活跃时段</div><div class="opt-desc">只在这段时间里自动检查，夜里不打扰，也更不容易被限流</div></div>
+${S.isAndroid ? '' : `          <div class="set-row set-col" style="border-top:1px solid var(--line)"><div class="opt-text"><div class="opt-title">活跃时段</div><div class="opt-desc">只在这段时间里自动检查，夜里不打扰，也更不容易被限流</div></div>
             <div class="hours"><select class="select" data-action="set-select" data-key="active_hour_start" data-num="1">${hours(st.active_hour_start)}</select><span class="muted">到</span><select class="select" data-action="set-select" data-key="active_hour_end" data-num="1">${hours(st.active_hour_end)}</select></div></div>
-          <div class="set-row"><div class="opt-text"><div class="opt-title">智能降频</div><div class="opt-desc">很久没动静的条目会自动放慢检查节奏，清单很长时更稳</div></div>${sw('smart_backoff')}</div>
-          <div class="set-row set-col"><div class="opt-text"><div class="opt-title">网络连接方式</div><div class="opt-desc">开着加速器或代理软件导致连不上 B 站时，再来这里调整</div></div>
+          <div class="set-row"><div class="opt-text"><div class="opt-title">智能降频</div><div class="opt-desc">很久没动静的条目会自动放慢检查节奏，清单很长时更稳</div></div>${sw('smart_backoff')}</div>`}
+          ${S.isAndroid ? '' : `<div class="set-row set-col"><div class="opt-text"><div class="opt-title">网络连接方式</div><div class="opt-desc">开着加速器或代理软件导致连不上 B 站时，再来这里调整</div></div>
             <div class="radio-list">
               ${radio('system', '跟随系统（默认）', '和浏览器一样，走系统的网络设置')}
               ${S.network.direct_cn_supported === false ? '' : radio('direct_cn', '直连 B 站', 'B 站请求不经过代理，适合开着加速器的情况')}
               ${radio('custom_proxy', '使用指定代理', '手动填写一个代理地址')}
             </div>
-            ${nm === 'custom_proxy' ? `<input class="input" id="set-proxy" data-text-key="custom_proxy" placeholder="例如 http://127.0.0.1:7890" value="${esc(st.custom_proxy || '')}">` : ''}</div>
+            ${nm === 'custom_proxy' ? `<input class="input" id="set-proxy" data-text-key="custom_proxy" placeholder="例如 http://127.0.0.1:7890" value="${esc(st.custom_proxy || '')}">` : ''}</div>`}
           <div class="set-row set-col"><div class="opt-text"><div class="opt-title">自定义关键词</div><div class="opt-desc">评论里出现这些词，就算作你要找的线索。多个词用逗号隔开；切换上面的「关键词预设」会替换成该预设的词</div></div>
             <textarea class="textarea" data-text-key="custom_keywords" rows="3">${esc(st.custom_keywords || '')}</textarea></div>
           <div class="set-row set-col"><div class="opt-text"><div class="opt-title">「复制摘要」的模板</div><div class="opt-desc">可以按自己的习惯改，大括号里的内容会被自动替换</div></div>
             <div class="tpl-vars"><code>{title}</code><code>{author}</code><code>{url}</code><code>{note_line}</code><code>{resources_block}</code><code>{quotes_block}</code></div>
             <textarea class="textarea mono" data-text-key="prompt_template" rows="6">${esc(st.prompt_template || '')}</textarea>
             <div><button class="btn btn-sm btn-ghost" data-action="tpl-reset">恢复默认模板</button></div></div>
-          <div class="set-row set-col"><div class="opt-text"><div class="opt-title">导入旧版数据</div><div class="opt-desc">从旧版「B站蹲更雷达」搬家：填入它的 radar.db 完整路径。原文件只读不改，重复导入也不会重复添加</div></div>
-            <div class="copy-field"><input class="input" id="legacy-path" placeholder="例如 D:\\B站蹲更雷达\\data\\radar.db" spellcheck="false"><button class="btn" data-action="import-legacy">导入</button></div></div>
-          <div class="set-row set-col"><div class="opt-text"><div class="opt-title">本地 RSS 地址</div><div class="opt-desc">加到 RSS 阅读器里也能看到蹲到的更新（仅这台电脑能访问）</div></div>
-            <div class="copy-field"><input class="input" readonly value="${esc(rss)}"><button class="btn" data-action="copy" data-text="${esc(rss)}">${icon('copy')}复制</button></div></div>
-          ${S.dataDir ? `<div class="set-row set-col"><div class="opt-text"><div class="opt-title">数据保存位置</div><div class="opt-desc">清单、记录和设置都只存在这台电脑上</div></div>
+          ${S.isAndroid ? '' : `<div class="set-row set-col"><div class="opt-text"><div class="opt-title">导入旧版数据</div><div class="opt-desc">从旧版「B站蹲更雷达」搬家：填入它的 radar.db 完整路径。原文件只读不改，重复导入也不会重复添加</div></div>
+            <div class="copy-field"><input class="input" id="legacy-path" placeholder="例如 D:\\B站蹲更雷达\\data\\radar.db" spellcheck="false"><button class="btn" data-action="import-legacy">导入</button></div></div>`}
+          ${S.isAndroid ? '' : `<div class="set-row set-col"><div class="opt-text"><div class="opt-title">本地 RSS 地址</div><div class="opt-desc">加到 RSS 阅读器里也能看到蹲到的更新（仅这台电脑能访问）</div></div>
+            <div class="copy-field"><input class="input" readonly value="${esc(rss)}"><button class="btn" data-action="copy" data-text="${esc(rss)}">${icon('copy')}复制</button></div></div>`}
+          ${S.dataDir ? `<div class="set-row set-col"><div class="opt-text"><div class="opt-title">数据保存位置</div><div class="opt-desc">清单、记录和设置都只存在本机</div></div>
             <div class="copy-field"><input class="input" readonly value="${esc(S.dataDir)}"><button class="btn" data-action="copy" data-text="${esc(S.dataDir)}">${icon('copy')}复制</button></div></div>` : ''}
-          <div class="set-row"><div class="opt-text"><div class="opt-title">开机自动启动</div><div class="opt-desc">在屏幕右下角托盘的 Perch 图标上点右键即可开关</div></div></div>
+          ${S.isAndroid ? '' : `<div class="set-row"><div class="opt-text"><div class="opt-title">开机自动启动</div><div class="opt-desc">在屏幕右下角托盘的 Perch 图标上点右键即可开关</div></div></div>`}
         </div>
       </details>
-      <div class="about">Perch ${esc(S.version)} · 开源免费 · 数据只保存在你的电脑上</div>`;
+      <div class="about">Perch ${esc(S.version)} · 开源免费 · 数据保存在本机</div>`;
     return drawerShell('设置', body, '<span class="note-state" id="set-state" style="position:static"></span>');
   }
 

@@ -399,6 +399,7 @@ public final class BiliClient {
         String url = "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=" + uid;
         JSONObject r = getJson(url, getLoggedInCookie(), "https://space.bilibili.com/");
         if (r.optInt("code") == -101) r = getJson(url, "", "https://space.bilibili.com/");
+        if (r.optInt("code", -1) != 0) throw new RuntimeException("查找收藏夹失败：" + r.optString("message"));
         JSONArray list = r.optJSONObject("data") != null ? r.optJSONObject("data").optJSONArray("list") : null;
         JSONArray out = new JSONArray();
         if (list != null) {

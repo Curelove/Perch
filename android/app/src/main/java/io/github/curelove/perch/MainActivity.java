@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
         PerchApp app = PerchApp.get();
         try {
             serverPort = app.httpServer.start();
+            app.httpServer.updates.attach(this);
         } catch (Exception e) {
             Toast.makeText(this, "本地服务启动失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
             finish();
@@ -134,6 +135,38 @@ public final class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         if (initialLoad) webView.loadUrl(base);
+    }
+
+    private boolean pendingInstall;
+
+    void requestInstall() {
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                pendingInstall = true;
+                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())), 102);
+                return;
+            }
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(UpdateProvider.URI,UpdateProvider.MIME)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (Exception e) {
+            pendingInstall = false;
+            Toast.makeText(this,"无法打开系统安装器，请从 GitHub 下载。",Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code,result,data);
+        if (code==102 && pendingInstall) {
+            pendingInstall=false;
+            if (getPackageManager().canRequestPackageInstalls()) requestInstall();
+            else Toast.makeText(this,"已取消安装，当前版本仍可使用。",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        PerchApp.get().httpServer.updates.detach(this);
+        super.onDestroy();
     }
 
     @Override

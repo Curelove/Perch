@@ -30,6 +30,7 @@ public final class LocalHttpServer {
     private final BiliClient bili;
     private final ScannerEngine scanner;
     private final AndroidNotifier notifier;
+    final AppUpdates updates;
     private ServerSocket serverSocket;
     private int port = 0;
     private volatile boolean running = false;
@@ -37,6 +38,7 @@ public final class LocalHttpServer {
 
     public LocalHttpServer(Context ctx, PerchDb db, BiliClient bili, ScannerEngine scanner, AndroidNotifier notifier) {
         this.ctx = ctx.getApplicationContext();
+        this.updates = new AppUpdates(this.ctx);
         this.db = db;
         this.bili = bili;
         this.scanner = scanner;
@@ -79,12 +81,26 @@ public final class LocalHttpServer {
             String rawTarget = parts[1];
 
             int contentLen = 0;
+            String host = "", origin = "", type = "";
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int idx = line.indexOf(':');
+                if (idx > 0) {
+                    String key = line.substring(0,idx).trim().toLowerCase(Locale.US);
+                    String val = line.substring(idx+1).trim();
+                    if (key.equals("host")) host = val;
+                    if (key.equals("origin")) origin = val;
+                    if (key.equals("content-type")) type = val;
+                }
                 if (idx > 0 && line.substring(0, idx).trim().equalsIgnoreCase("Content-Length")) {
                     try { contentLen = Integer.parseInt(line.substring(idx + 1).trim()); } catch (Exception ignored) {}
                 }
+            }
+            if (!host.equals("127.0.0.1:"+port) || (!origin.isEmpty() && !origin.equals("http://"+host))
+                    || (method.equals("POST") && (!origin.equals("http://"+host)
+                        || !type.split(";",2)[0].trim().equalsIgnoreCase("application/json")))) {
+                sendError(out,403,"请从 Perch 内操作");
+                return;
             }
             byte[] bodyBytes = new byte[0];
             if (contentLen > 0 && contentLen < 2_000_000) {
@@ -108,8 +124,12 @@ public final class LocalHttpServer {
                 }
             }
 
-            JSONObject body = bodyBytes.length > 0 ? new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8)) : new JSONObject();
-            route(method, path, qs, body, out);
+            try {
+                JSONObject body = bodyBytes.length > 0 ? new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8)) : new JSONObject();
+                route(method, path, qs, body, out);
+            } catch (Exception ex) {
+                sendError(out, 400, ex.getMessage() == null ? "请求失败，请重试" : ex.getMessage());
+            }
         } catch (Exception e) {
             try {
                 JSONObject err = new JSONObject();
@@ -125,9 +145,13 @@ public final class LocalHttpServer {
             serveAsset(path, out);
             return;
         }
+        if ("POST".equals(method) && "/api/app-update".equals(path)) {
+            sendJson(out,200,updates.handle(body));
+            return;
+        }
         if ("GET".equals(method) && "/api/health".equals(path)) {
             JSONObject r = new JSONObject();
-            r.put("ok", true); r.put("app", "Perch"); r.put("platform", "android"); r.put("version", "2.0.0");
+            r.put("ok", true); r.put("app", "Perch"); r.put("platform", "android"); r.put("version", "2.1.0");
             sendJson(out, 200, r);
             return;
         }
@@ -234,7 +258,12 @@ public final class LocalHttpServer {
             String q = qs.getOrDefault("q", "").trim();
             JSONObject r = new JSONObject();
             r.put("ok", true);
-            if (q.matches("\\d{1,18}")) { r.put("uid", Long.parseLong(q)); r.put("users", new JSONArray()); }
+            java.util.regex.Matcher link = java.util.regex.Pattern.compile("[?&]fid=(\\d{1,18})(?:&|$|#)").matcher(q);
+            java.util.regex.Matcher space = java.util.regex.Pattern.compile("space\\.bilibili\\.com/(\\d{1,18})").matcher(q);
+            if (link.find()) {
+                r.put("media_id",link.group(1)).put("fav_folders",scanner.lookupOneFolder(link.group(1)));
+            } else if (space.find()) { r.put("uid",Long.parseLong(space.group(1))); r.put("users",new JSONArray()); }
+            else if (q.matches("\\d{1,18}")) { r.put("uid", Long.parseLong(q)); r.put("users", new JSONArray()); }
             else { r.put("uid", 0); r.put("users", bili.searchUsers(q)); }
             sendJson(out, 200, r);
             return;
@@ -243,10 +272,15 @@ public final class LocalHttpServer {
             String uidStr = qs.getOrDefault("uid", "");
             JSONObject r = new JSONObject();
             r.put("ok", true);
-            if (!uidStr.isEmpty() && uidStr.matches("\\d+")) {
+            if ("1".equals(qs.get("refresh"))) {
+                JSONObject settings = db.getSettings();
+                String fid = settings.optString("fav_lookup_fid","");
+                r.put("fav_folders",fid.isEmpty() ? scanner.lookupFavFolders(settings.getLong("fav_lookup_uid"),
+                        settings.optString("fav_lookup_name")) : scanner.lookupOneFolder(fid));
+            } else if (!uidStr.isEmpty() && uidStr.matches("\\d+")) {
                 r.put("fav_folders", scanner.lookupFavFolders(Long.parseLong(uidStr), qs.getOrDefault("uname", "")));
             } else {
-                r.put("fav_folders", db.listFavFolders());
+                r.put("fav_folders", scanner.folders(false));
             }
             sendJson(out, 200, r);
             return;
@@ -376,7 +410,7 @@ public final class LocalHttpServer {
         b.put("ok", true);
         b.put("app", "Perch");
         b.put("service", "perch-android-v2");
-        b.put("version", "2.0.0 (Android)");
+        b.put("version", "2.1.0 (Android)");
         b.put("targets", targets);
         b.put("unread_total", unread);
         b.put("pm_rules", pmRules);
@@ -384,7 +418,8 @@ public final class LocalHttpServer {
         b.put("pm_unread_total", pmUnread);
         b.put("settings", db.getSettings());
         b.put("presets", new JSONArray(CluesExtractor.PRESETS.values()));
-        b.put("fav_folders", db.listFavFolders());
+        b.put("fav_folders", scanner.folders(false));
+        b.put("synced_folders", scanner.folders(true));
         b.put("notify_channels", db.listNotifyChannels());
         JSONArray cat = new JSONArray();
         JSONObject c0 = new JSONObject();

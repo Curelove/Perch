@@ -28,3 +28,9 @@ Perch 在设计之初就把「**不需要你信任作者**」作为第一原则�
 - GitHub Releases 提供的 Windows 便携包全部由本仓库公开的 `.github/workflows/release.yml` 自动编译产出，并附带 `SHA256SUMS.txt` 校验文件，任何人均可自行从源码复现构建。
 
 如发现任何安全隐患，请通过 GitHub Security Advisories 或 Issue 反馈。
+
+## 软件更新
+
+客户端默认通过 HTTPS 查询 Curelove/Perch 的 GitHub 正式发行版，遇到 API 不可用时可从同仓库 Latest 的 SHA256SUMS.txt 读取版本与校验值。代理和网络服务可能看到访问 GitHub 的网络信息。选择「忽略所有更新」可关闭查询。
+
+SHA-256 用于核对下载文件，与发布包共用 GitHub 信任来源，不能替代独立代码签名。Android 还会检查包名、版本号与现有签名，再交由系统安装器。Windows 不需要管理员权限。旧版本的程序文件备份在应用目录 .perch-update- 开头的子目录内，数据备份仍由使用者自行管理。

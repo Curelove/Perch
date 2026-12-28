@@ -1159,3 +1159,10 @@ details.fold[open] > summary .chev { transform: rotate(90deg); }
 .fav-tabs button[aria-pressed="true"] { border-color:currentColor; }
 .fav-tabs span { font-variant-numeric:tabular-nums; margin-left:3px; }
 .fav-tabs ~ .dr-sec .row-sub { white-space:normal; overflow-wrap:anywhere; }
+
+.app-release { background: var(--accent-soft); color: var(--ink); }
+.app-release b, #app-release .release-note { color: var(--accent); }
+#app-release { align-items: stretch; gap: 7px; overflow-wrap: anywhere; }
+#app-release small { color: var(--ink-3); font-weight: 400; margin-left: 6px; }
+#app-release .release-note { font-size: .86rem; }
+.release-actions { display: flex; gap: 7px; flex-wrap: wrap; margin: 4px 0 2px; }
