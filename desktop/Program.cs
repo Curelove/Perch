@@ -173,7 +173,16 @@ internal static class NativeWin32
 public sealed class PerchForm : Form
 {
     private const string ServiceSignature = "perch-bili-radar-v2";
-    private const string PipeName = "PerchDesktopIpc_v2";
+    // A separately configured profile must not activate or reuse the normal desktop.
+    internal static string ProfileSuffix {
+        get {
+            var dir = Environment.GetEnvironmentVariable("PERCH_DATA_DIR");
+            if (string.IsNullOrWhiteSpace(dir)) return "";
+            string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)).ToUpperInvariant();
+            return "_" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(path)))[..16];
+        }
+    }
+    internal static string PipeName => "PerchDesktopIpc_v2" + ProfileSuffix;
     private const string AutoStartRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AutoStartRegName = "Perch";
 
@@ -226,7 +235,9 @@ public sealed class PerchForm : Form
         _noActivate = noActivate;
         _overrideBounds = overrideBounds;
 
-        _dataDir = Path.Combine(
+        _dataDir = ProfileSuffix.Length > 0
+            ? Path.GetFullPath(Environment.GetEnvironmentVariable("PERCH_DATA_DIR")!)
+            : Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Perch");
         Directory.CreateDirectory(_dataDir);
@@ -275,17 +286,17 @@ public sealed class PerchForm : Form
         }
 
         // ===== System Tray =====
-        var trayMenu = new ContextMenuStrip();
+        var trayMenu = new PerchMenu(isDark);
         var miOpen = new ToolStripMenuItem("打开 Perch") { Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold) };
         miOpen.Click += (_, _) => ShowMainWindow();
 
         var miScanAll = new ToolStripMenuItem("立即检查全部");
         miScanAll.Click += async (_, _) => await TriggerScanAllAsync();
 
-        _miPause = new ToolStripMenuItem("暂停后台巡检");
+        _miPause = new ToolStripMenuItem("暂停自动检查");
         _miPause.Click += async (_, _) => await ToggleSchedulerPauseAsync();
 
-        _miDnd = new ToolStripMenuItem("桌面弹窗免打扰") { CheckOnClick = true, Checked = false };
+        _miDnd = new ToolStripMenuItem("桌面免打扰") { CheckOnClick = true, Checked = false };
         _miDnd.Click += async (_, _) => await SetDesktopDndAsync(_miDnd.Checked);
 
         _miAutoStart = new ToolStripMenuItem("开机自动启动")
@@ -295,18 +306,19 @@ public sealed class PerchForm : Form
         };
         _miAutoStart.Click += async (_, _) => await SetAutoStartAsync(_miAutoStart.Checked);
 
-        var miQuit = new ToolStripMenuItem("彻底退出 Perch");
+        var miQuit = new ToolStripMenuItem("退出 Perch");
         miQuit.Click += (_, _) => ExitApplication();
 
         trayMenu.Items.Add(miOpen);
-        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add(miScanAll);
+        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add(_miPause);
         trayMenu.Items.Add(_miDnd);
         trayMenu.Items.Add(_miAutoStart);
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add(miQuit);
 
+        trayMenu.Prepare();
         _trayIcon = new NotifyIcon
         {
             Icon = appIcon ?? SystemIcons.Application,
@@ -478,6 +490,7 @@ public sealed class PerchForm : Form
             _toastManager.CloseAll();
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
+            trayMenu.Dispose();
             if (_webView != null)
             {
                 try { _webView.Dispose(); _webView = null; } catch { }
@@ -518,7 +531,7 @@ public sealed class PerchForm : Form
         }
         else if (!string.IsNullOrWhiteSpace(_lastToastJumpUrl))
         {
-            try { Process.Start(new ProcessStartInfo(_lastToastJumpUrl) { UseShellExecute = true }); } catch { }
+            OpenExternal(_lastToastJumpUrl);
         }
         else
         {
@@ -577,6 +590,13 @@ public sealed class PerchForm : Form
         }
     }
 
+    private static void OpenExternal(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") || uri.IsLoopback || uri.UserInfo.Length != 0) return;
+        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+    }
+
     private async Task EnsureWebViewAsync()
     {
         if (_webView != null && _webView.CoreWebView2 != null) return;
@@ -603,23 +623,17 @@ public sealed class PerchForm : Form
         s.AreDevToolsEnabled = true;
         s.IsZoomControlEnabled = true;
 
+        bool LocalPage(Uri uri) => uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port == _activePort;
+        _webView.CoreWebView2.NavigationStarting += (_, e) =>
+        {
+            if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !LocalPage(uri)) e.Cancel = true;
+        };
         _webView.CoreWebView2.NewWindowRequested += (_, e) =>
         {
-            try
-            {
-                e.Handled = true;
-                var uri = new Uri(e.Uri);
-                if (uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-                    uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-                {
-                    _webView.CoreWebView2.Navigate(e.Uri);
-                }
-                else
-                {
-                    Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
-                }
-            }
-            catch { }
+            e.Handled = true;
+            if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) return;
+            if (LocalPage(uri)) _webView.CoreWebView2.Navigate(e.Uri);
+            else OpenExternal(e.Uri);
         };
 
         _webView.CoreWebView2.NavigationCompleted += (_, e) =>
@@ -662,12 +676,7 @@ public sealed class PerchForm : Form
     private async Task<int> EnsureBackendAsync()
     {
         int preferred = _cfg.PreferredPort > 0 ? _cfg.PreferredPort : 18968;
-        if (await ProbeHealthAsync(preferred))
-        {
-            _ownsBackend = false;
-            return preferred;
-        }
-
+        // Always start our own child. An occupied port can belong to another profile.
         int port = IsPortFree(preferred) ? preferred : PickEphemeralFreePort();
         string pyExe = ResolvePythonExe();
         string cliScript = Path.Combine(_appDir, "perch", "cli.py");
@@ -754,6 +763,7 @@ public sealed class PerchForm : Form
                             if (root.TryGetProperty("close_to_tray", out var cEl))
                                 _closeToTray = cEl.GetBoolean();
                             _schedulerPaused = paused;
+                            bool dark = root.TryGetProperty("theme", out var theme) && theme.GetString() == "dark";
                             _desktopDnd = dnd;
 
                             if (!IsDisposed)
@@ -761,8 +771,9 @@ public sealed class PerchForm : Form
                                 BeginInvoke(() =>
                                 {
                                     UpdateTrayTooltip(watching, unread, paused);
-                                    _miPause.Text = paused ? "恢复后台巡检" : "暂停后台巡检";
+                                    _miPause.Text = paused ? "恢复自动检查" : "暂停自动检查";
                                     _miDnd.Checked = dnd;
+                                    if (_trayIcon.ContextMenuStrip is PerchMenu menu) menu.Dark = dark;
                                 });
                             }
 
@@ -808,7 +819,7 @@ public sealed class PerchForm : Form
                                                 {
                                                     if (!string.IsNullOrWhiteSpace(d.JumpUrl))
                                                     {
-                                                        try { Process.Start(new ProcessStartInfo(d.JumpUrl) { UseShellExecute = true }); } catch { }
+                                                        OpenExternal(d.JumpUrl);
                                                     }
                                                     else
                                                     {
@@ -861,7 +872,7 @@ public sealed class PerchForm : Form
             using var content = new StringContent($"{{\"scheduler_paused\":{(next ? "true" : "false")}}}", Encoding.UTF8, "application/json");
             await _http.PostAsync($"http://127.0.0.1:{_activePort}/api/settings", content);
             _schedulerPaused = next;
-            _miPause.Text = next ? "恢复后台巡检" : "暂停后台巡检";
+            _miPause.Text = next ? "恢复自动检查" : "暂停自动检查";
         }
         catch { }
     }
@@ -1100,7 +1111,7 @@ internal static class Program
         string appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var cfg = LoadConfig(appDir);
 
-        using var mutex = new Mutex(true, "Local\\PerchDesktopApp_v2", out bool createdNew);
+        using var mutex = new Mutex(true, "Local\\PerchDesktopApp_v2" + PerchForm.ProfileSuffix, out bool createdNew);
         if (!createdNew)
         {
             TryActivateExisting();
@@ -1129,7 +1140,7 @@ internal static class Program
     {
         try
         {
-            using var client = new NamedPipeClientStream(".", "PerchDesktopIpc_v2", PipeDirection.Out);
+            using var client = new NamedPipeClientStream(".", PerchForm.PipeName, PipeDirection.Out);
             client.Connect(800);
             using var writer = new StreamWriter(client, Encoding.UTF8) { AutoFlush = true };
             writer.WriteLine("ACTIVATE");

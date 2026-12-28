@@ -302,7 +302,7 @@
     notePending: null, // { key, value }
 
     drawer: null,
-    fav: { searching: false, users: null, searchErr: '', loading: false, loadErr: '', busy: new Set(), syncing: false, lastQuery: '' },
+    fav: { synced: false, searching: false, users: null, searchErr: '', loading: false, loadErr: '', busy: new Set(), syncing: false, lastQuery: '' },
     nt: { picking: false, showMore: false, editing: null, busy: new Set() },
 
     lb: null,
@@ -378,6 +378,7 @@
     S.settings = b.settings || {};
     S.presets = Array.isArray(b.presets) ? b.presets : [];
     S.favFolders = Array.isArray(b.fav_folders) ? b.fav_folders : [];
+    S.syncedFolders = b.synced_folders || S.favFolders.filter(f => f.enabled);
     S.channels = Array.isArray(b.notify_channels) ? b.notify_channels : [];
     S.catalog = Array.isArray(b.channel_catalog) ? b.channel_catalog : [];
     S.smtpPresets = b.smtp_presets || {};
@@ -1626,22 +1627,26 @@
         </li>`).join('')}</ul>`;
     }
 
-    const hasOwner = !!String(st.fav_lookup_uid || '').trim();
-    const who = hasOwner && !Array.isArray(F.users) && !F.searching ? `<div class="who">${icon('user')}
-      <div class="who-main">正在显示 <b>${esc(st.fav_lookup_name || 'UID ' + st.fav_lookup_uid)}</b>${st.fav_lookup_name ? `（UID ${esc(st.fav_lookup_uid)}）` : ''} 的收藏夹</div>
+    const synced = S.syncedFolders || [];
+    const hasOwner = !!st.fav_lookup_fid || !!String(st.fav_lookup_uid || '').trim();
+    const pending = F.loading || F.searching;
+    const searching = F.searching || F.searchErr || Array.isArray(F.users);
+    const displayed = F.synced ? synced : (searching || F.loadErr || F.loading ? [] : S.favFolders);
+    const who = hasOwner && !F.synced && !searching && !F.loadErr && !F.loading ? `<div class="who">${icon('user')}
+      <div class="who-main"><b>${esc(st.fav_lookup_name || (st.fav_lookup_uid ? 'UID ' + st.fav_lookup_uid : '收藏夹链接'))}</b>${st.fav_lookup_name && st.fav_lookup_uid ? `（UID ${esc(st.fav_lookup_uid)}）` : ''} · ${st.fav_lookup_fid ? '指定收藏夹' : `${displayed.length} 个收藏夹`}</div>
       <button class="btn btn-sm btn-ghost" data-action="fav-refresh" ${F.loading ? 'disabled' : ''}>${icon('refresh')}刷新</button></div>` : '';
 
     let folders = '';
-    if (F.loading) folders = `<div class="inline-msg"><span class="spinner"></span>正在读取收藏夹…</div>`;
-    else if (F.loadErr) folders = `<div class="inline-msg is-err">${esc(F.loadErr)}<br><button class="btn btn-sm" data-action="fav-load-retry">重试</button></div>`;
-    else if (S.favFolders.length) {
-      const owners = new Set(S.favFolders.map((f) => f.owner_uid));
-      folders = `<ul class="rows paper">${S.favFolders.map((f) => {
+    if (F.synced && !displayed.length) folders = '<div class="inline-msg">暂时没有同步中的收藏夹。切回「查找」并打开收藏夹右侧的开关即可。</div>';
+    else if (!F.synced && F.loading) folders = `<div class="inline-msg"><span class="spinner"></span>正在读取收藏夹…</div>`;
+    else if (!F.synced && F.loadErr) folders = `<div class="inline-msg is-err">${esc(F.loadErr)}<br><button class="btn btn-sm" data-action="fav-load-retry">重试</button></div>`;
+    if (displayed.length) {
+      folders = `<ul class="rows paper">${displayed.map((f) => {
         const busy = F.busy.has(String(f.media_id));
         const sub = [];
         sub.push(`${f.media_count} 个视频`);
         sub.push(f.is_public ? '公开' : '私密');
-        if (owners.size > 1 && f.owner_name) sub.push(f.owner_name);
+        if (F.synced) sub.unshift([f.owner_name, f.owner_uid ? 'UID ' + f.owner_uid : '收藏夹 ' + f.media_id].filter(Boolean).join(' · '));
         if (busy) sub.push('正在同步…');
         else if (f.enabled && f.last_synced_at) sub.push(`${relTime(f.last_synced_at)}同步过`);
         return `<li><div class="row">
@@ -1649,35 +1654,40 @@
           <div class="row-main"><div class="row-title">${esc(f.title)}</div>
             <div class="row-sub">${esc(sub.join(' · '))}</div>
             ${f.last_error ? `<div class="row-sub is-err">同步出错：${esc(f.last_error)}</div>` : ''}</div>
-          <button type="button" class="switch ${busy ? 'is-busy' : ''}" role="switch" aria-checked="${f.enabled ? 'true' : 'false'}" data-action="fav-toggle" data-id="${esc(f.media_id)}" title="${f.enabled ? '点击停止同步' : '点击开始同步'}"></button>
+          <button type="button" class="switch ${busy ? 'is-busy' : ''}" role="switch" aria-checked="${f.enabled ? 'true' : 'false'}" aria-label="同步${esc(f.title)}" data-action="fav-toggle" data-id="${esc(f.media_id)}" title="${f.enabled ? '点击停止同步' : '点击开始同步'}"></button>
         </div></li>`;
       }).join('')}</ul>`;
-    } else if (hasOwner) {
+    } else if (!F.synced && !searching && !F.loadErr && !F.loading && hasOwner) {
       folders = `<div class="inline-msg" style="text-align:left">暂时没有查到公开收藏夹（可能是 B 站空间隐私里关闭了「公开我的收藏」）。<br>有 3 种办法：① 电脑浏览器打开那个公开收藏夹，把地址栏链接（含 <code>fid=…</code>）直接粘到上面搜索框；② 在 B 站「设置 → 隐私权限设置 → 空间隐私」打开「公开我的收藏」后点刷新；③ 点下方扫码登录（可选）。</div>`;
     }
 
-    const enabledCount = S.favFolders.filter((f) => f.enabled).length;
+    const enabledCount = synced.length;
     const loggedIn = S.auth && S.auth.logged_in;
     const foot = loggedIn
       ? `<div class="dr-foot-hint">${icon('check')}<span>已登录 B 站（${esc(S.auth.uname || '')}），查找自己的账号时会一并列出私密收藏夹。</span></div>`
       : `<div class="dr-foot-hint">${icon('lock')}<span>如需同步私密收藏夹，可<button class="linkish" data-action="open-login">点此扫码登录（可选）</button>。</span></div>`;
 
     const body = `
-      <p class="dr-lead">把收藏夹里的视频自动加进来蹲，以后收藏新视频也会自动跟上。不用登录，搜一下自己的 B 站昵称就行。</p>
+      ${S.isAndroid ? '' : `<div class="fav-tabs" role="group" aria-label="收藏夹范围">
+        <button data-action="fav-scope" data-scope="find" aria-pressed="${!F.synced}">查找</button>
+        <button data-action="fav-scope" data-scope="synced" aria-pressed="${F.synced}">已同步 <span>${enabledCount}</span></button>
+      </div>`}
+      ${F.synced ? '<p class="dr-lead">这里列出所有账号已开启同步的收藏夹。关闭后，已加入的视频会保留。</p>' : `
+      <p class="dr-lead">公开收藏夹无需登录。开启后，每次同步会检查最近收藏的 30 条视频。</p>
       <form class="inline-form" id="fav-form" autocomplete="off">
         <input class="input" id="fav-q" placeholder="输 B 站昵称、UID、空间链接或含 fid 的收藏夹链接" value="${esc(F.lastQuery)}">
-        <button class="btn btn-primary" type="submit" ${F.searching ? 'disabled' : ''}>${icon('search')}查找</button>
+        <button class="btn btn-primary" type="submit" ${pending ? 'disabled' : ''}>${icon('search')}查找</button>
       </form>
-      ${results}
+      ${results}`}
       ${who}
       ${folders ? `<div class="dr-sec" style="margin-top:12px">${folders}</div>` : ''}
-      ${S.favFolders.length ? `<div class="dr-sec">
+      ${displayed.length || (F.synced && enabledCount) ? `<div class="dr-sec">
         <div class="paper set-list">
-          <div class="set-row"><div class="opt-text"><div class="opt-title">收藏夹里取消收藏的视频，自动暂停蹲守</div><div class="opt-desc">关掉则保留在清单里继续蹲</div></div>
+          <div class="set-row"><div class="opt-text"><div class="opt-title">收藏夹里取消收藏的视频，自动暂停蹲守</div><div class="opt-desc">仅在能核对完整列表时生效。超过 30 条或列表不全时继续蹲守。</div></div>
             <button type="button" class="switch" role="switch" aria-checked="${st.fav_auto_pause_removed ? 'true' : 'false'}" data-action="set-toggle" data-key="fav_auto_pause_removed"></button></div>
         </div>
         <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <button class="btn ${F.syncing ? 'is-busy' : ''}" data-action="fav-sync" ${enabledCount ? '' : 'disabled'}>${F.syncing ? '' : icon('refresh')}${F.syncing ? '正在同步…' : '立即同步已开启的收藏夹'}</button>
+          <button class="btn ${F.syncing ? 'is-busy' : ''}" data-action="fav-sync" ${enabledCount ? '' : 'disabled'}>${F.syncing ? '' : icon('refresh')}${F.syncing ? '正在同步…' : '同步所有账号已开启的收藏夹'}</button>
           <span class="muted" style="font-size:.84rem">${enabledCount ? `已开启 ${enabledCount} 个` : '打开右侧开关即可开始同步'}</span>
         </div></div>` : ''}
       ${foot}`;
@@ -1688,6 +1698,8 @@
     const F = S.fav;
     q = String(q || '').trim();
     if (!q) { const i = $('#fav-q', el.drawer); if (i) i.focus(); return; }
+    if (F.loading || F.searching) return;
+    F.synced = false; F.loadErr = '';
     F.lastQuery = q;
     F.searching = true; F.searchErr = ''; F.users = null;
     renderDrawer();
@@ -1696,14 +1708,16 @@
       F.searching = false;
       if (r.media_id && Array.isArray(r.fav_folders)) {
         S.favFolders = r.fav_folders;
+        const owner = r.fav_folders[0] || {};
+        Object.assign(S.settings, { fav_lookup_uid: owner.owner_uid || '', fav_lookup_name: owner.owner_name || '', fav_lookup_fid: r.media_id });
         F.users = null;
-        toast('已找到该公开收藏夹，打开右侧开关即可同步');
+        toast('已找到该收藏夹，打开右侧开关即可同步');
         renderDrawer();
         return;
       }
-      if (r.uid) { F.users = null; renderDrawer(); await favLoadFolders(r.uid, ''); return; }
+      if (r.uid) { F.users = null; await favLoadFolders(r.uid, ''); return; }
       F.users = Array.isArray(r.users) ? r.users : [];
-      if (F.users.length === 1) { const u = F.users[0]; F.users = null; renderDrawer(); await favLoadFolders(u.uid, u.uname); return; }
+      if (F.users.length === 1) { const u = F.users[0]; F.users = null; await favLoadFolders(u.uid, u.uname); return; }
     } catch (e) {
       F.searching = false;
       F.searchErr = '查找没成功：' + e.message;
@@ -1714,6 +1728,8 @@
   let favLastLoad = null;
   async function favLoadFolders(uid, uname) {
     const F = S.fav;
+    if (F.loading || F.searching) return;
+    F.searchErr = '';
     favLastLoad = { uid, uname };
     F.loading = true; F.loadErr = ''; F.users = null;
     renderDrawer();
@@ -1721,7 +1737,7 @@
       const qs = uid === 'refresh' ? 'refresh=1' : `uid=${enc(uid)}&uname=${enc(uname || '')}`;
       const r = await api(`/api/fav-folders?${qs}`, { timeout: 30000 });
       S.favFolders = Array.isArray(r.fav_folders) ? r.fav_folders : [];
-      if (uid !== 'refresh') { S.settings.fav_lookup_uid = String(uid); S.settings.fav_lookup_name = uname || ''; }
+      if (uid !== 'refresh') { S.settings.fav_lookup_fid = ''; S.settings.fav_lookup_uid = String(uid); S.settings.fav_lookup_name = uname || ''; }
     } catch (e) {
       F.loadErr = '读取收藏夹没成功：' + e.message;
     }
@@ -1731,7 +1747,7 @@
 
   async function favToggle(id, btn) {
     const F = S.fav;
-    const f = S.favFolders.find((x) => String(x.media_id) === String(id));
+    const f = (F.synced ? S.syncedFolders : S.favFolders).find((x) => String(x.media_id) === String(id));
     if (!f || F.busy.has(String(id))) return;
     const next = !f.enabled;
     F.busy.add(String(id));
@@ -1807,7 +1823,7 @@
     const dur = Number(st.desktop_card_duration_sec) || 8;
     const deskCard = `<div class="paper ch-hero"><div class="row">
       <span class="row-ico is-accent">${icon(S.isAndroid ? 'phone' : 'monitor')}</span>
-      <div class="row-main"><div class="row-title">${S.isAndroid ? '本机通知栏提醒' : '电脑桌面悬浮卡片'}</div><div class="row-sub" style="white-space:normal">${S.isAndroid ? '蹲到更新时直接发到系统通知栏，点一下打开 Perch 查看' : '不抢打字焦点，带头像与正文预览，悬停暂停倒计时，点一下直达原页'}</div>
+      <div class="row-main"><div class="row-title">${S.isAndroid ? '本机通知栏提醒' : '电脑桌面悬浮卡片'}</div><div class="row-sub" style="white-space:normal">${S.isAndroid ? '蹲到更新时直接发到系统通知栏，点一下打开 Perch 查看' : '带头像和正文预览，不打断输入。鼠标移上去可暂停倒计时。'}</div>
         ${desk.last_error ? `<div class="row-sub is-err">上次失败：${esc(desk.last_error)}</div>` : ''}</div>
       <div class="row-ops">
         <button class="btn btn-sm ${N.busy.has('test:' + desk.id) ? 'is-busy' : ''}" data-action="ch-test" data-id="${esc(desk.id)}">${S.isAndroid ? '测试通知' : '测试卡片'}</button>
@@ -1818,6 +1834,8 @@
           <button type="button" class="switch" role="switch" aria-checked="${st.desktop_sound !== false ? 'true' : 'false'}" data-action="set-toggle" data-key="desktop_sound"></button></div>
         <div class="desk-subrow"><div class="opt-text"><div class="opt-title">桌面弹窗免打扰</div><div class="opt-desc">开启后静默记录更新，不弹悬浮卡片（右键托盘图标也能一键切换）</div></div>
           <button type="button" class="switch" role="switch" aria-checked="${st.desktop_dnd ? 'true' : 'false'}" data-action="set-toggle" data-key="desktop_dnd"></button></div>
+        <div class="desk-subrow"><div class="opt-text"><div class="opt-title">把新私信发到其他提醒渠道</div><div class="opt-desc">默认仅在本机提醒。开启后，发件人和私信内容会发到所有已启用的外部渠道，包括以后新增的渠道。</div></div>
+          <button type="button" class="switch" role="switch" aria-label="允许向外部渠道发送私信内容" aria-checked="${st.pm_external_notifications === true}" data-action="set-toggle" data-key="pm_external_notifications"></button></div>
         <div class="desk-subrow"><div class="opt-text"><div class="opt-title">卡片停留时长</div><div class="opt-desc">鼠标移到卡片上会自动暂停倒计时</div></div>
           <select class="select" data-action="set-select" data-key="desktop_card_duration_sec" data-num="1">
             ${[5, 8, 12, 15].map((sec) => `<option value="${sec}" ${sec === dur ? 'selected' : ''}>${sec} 秒</option>`).join('')}
@@ -2418,7 +2436,15 @@
       case 'logout': logout(a); break;
 
       // 收藏夹
-      case 'fav-search-retry': favSearch(S.fav.lastQuery); break;
+      case 'fav-scope': {
+        const input = $('#fav-q', el.drawer);
+        if (input) S.fav.lastQuery = input.value;
+        S.fav.synced = a.dataset.scope === 'synced';
+        renderDrawer();
+        $('#dr-body', el.drawer).scrollTop = 0;
+        break;
+      }
+      case 'fav-search-retry': favSearch($('#fav-q', el.drawer).value); break;
       case 'fav-pick-user': favLoadFolders(a.dataset.uid, a.dataset.uname); break;
       case 'fav-refresh': favLoadFolders('refresh', ''); break;
       case 'fav-load-retry': if (favLastLoad) favLoadFolders(favLastLoad.uid, favLastLoad.uname); break;
@@ -2467,8 +2493,8 @@
         const k = a.dataset.key;
         const next = a.getAttribute('aria-checked') !== 'true';
         a.setAttribute('aria-checked', next ? 'true' : 'false');
-        S.settings[k] = next;
-        saveSettings({ [k]: next });
+        a.disabled = true;
+        saveSettings({ [k]: next }).finally(() => { a.disabled = false; });
         break;
       }
       case 'set-theme': applyTheme(a.dataset.themeVal, true); renderDrawer(); break;

@@ -1027,7 +1027,22 @@ def dispatch_channel(channel: dict, digest: dict) -> dict:
         return {"ok": False, "error": humanize_error(exc, _channel_target_hint(channel))}
 
 
+_delivery_lock = threading.RLock()
+
+
 def flush_pending_notifications(db_path: Path | None = None, *, dry_run: bool = False) -> dict:
+    with _delivery_lock:
+        video = _flush_video(db_path, dry_run=dry_run)
+        pm = _flush_pm(db_path, dry_run=dry_run)
+    result = dict(video, ok=video["ok"] and pm["ok"], pm_notify=pm)
+    for key in ("sent", "deliveries"):
+        result[key] = video.get(key, 0) + pm.get(key, 0)
+    if result["sent"]:
+        result.pop("skipped", None)
+    return result
+
+
+def _flush_video(db_path: Path | None = None, *, dry_run: bool = False) -> dict:
     """Deliver pending non-baseline signals across all enabled BYOC channels idempotently."""
     db.init_db(db_path)
     channels = [c for c in db.list_notify_channels(db_path) if c.get("enabled")]
@@ -1144,20 +1159,25 @@ def flush_pending_notifications(db_path: Path | None = None, *, dry_run: bool = 
             conn.close()
 
     all_ok = all(r["ok"] for r in per_channel_results) if per_channel_results else True
-    pm_res = flush_pending_pm_notifications(db_path=db_path, dry_run=dry_run)
-    return {
-        "ok": all_ok and bool(pm_res.get("ok", True)),
-        "sent": len(fully_sent_ids) + int(pm_res.get("sent") or 0),
-        "deliveries": any_sent_count + int(pm_res.get("deliveries") or 0),
-        "channels": per_channel_results,
-        "pm_notify": pm_res,
-    }
+    return {"ok": all_ok, "sent": len(fully_sent_ids), "deliveries": any_sent_count,
+            "channels": per_channel_results}
 
 
 def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool = False) -> dict:
-    """Deliver pending non-baseline, non-muted PM matches across all enabled BYOC channels idempotently."""
+    with _delivery_lock:
+        return _flush_pm(db_path, dry_run=dry_run)
+
+
+def _flush_pm(db_path, *, dry_run):
     db.init_db(db_path)
-    channels = [c for c in db.list_notify_channels(db_path) if c.get("enabled")]
+    prefs = db.get_settings(db_path)
+    external = prefs.get("pm_external_notifications") is True
+    boundary = int(prefs.get("pm_external_after_id") or 0)
+    channels = [c for c in db.list_notify_channels(db_path) if c.get("enabled")
+                and (c["kind"] == "desktop_toast" or external)]
+
+    def eligible(m, ch):
+        return ch["kind"] == "desktop_toast" or m["id"] > boundary
     if not channels:
         return {"ok": True, "sent": 0, "skipped": "no_enabled_channels"}
 
@@ -1167,7 +1187,7 @@ def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool
             """
             SELECT m.* FROM pm_messages m
             JOIN pm_rules r ON r.id = m.rule_id
-            WHERE m.is_baseline = 0 AND m.notify_status = 'pending' AND r.muted = 0
+            WHERE m.is_baseline = 0 AND m.notify_status = 'pending' AND r.muted = 0 AND r.enabled = 1
             ORDER BY m.source_ts DESC, m.id DESC
             LIMIT 25
             """
@@ -1201,7 +1221,11 @@ def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool
 
     for ch in channels:
         ch_id = ch["id"]
-        ch_msgs = [m for m in pm_msgs if (m["id"], ch_id) not in delivered_set]
+        ch_msgs = [m for m in pm_msgs if eligible(m, ch) and (m["id"], ch_id) not in delivered_set]
+        if ch["kind"] != "desktop_toast":
+            current = db.get_settings(db_path)
+            if current.get("pm_external_notifications") is not True or current.get("pm_external_after_id") != boundary:
+                continue
         if not ch_msgs:
             continue
         digest = format_pm_digest(ch_msgs, rmap)
@@ -1232,7 +1256,7 @@ def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool
                 INSERT INTO notify_logs(created_at, channel_id, channel_name, ok, signal_count, summary, error)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (now, ch_id, ch["name"], 1 if ok else 0, len(ch_msgs), digest["text"][:320], err[:400]),
+                (now, ch_id, ch["name"], 1 if ok else 0, len(ch_msgs), f"私信提醒 · {len(ch_msgs)} 条", err[:400]),
             )
             conn.commit()
         finally:
@@ -1240,9 +1264,9 @@ def flush_pending_pm_notifications(db_path: Path | None = None, *, dry_run: bool
 
         per_channel_results.append({"channel_id": ch_id, "name": ch["name"], "ok": ok, "error": err})
 
-    enabled_ids = [c["id"] for c in channels]
     fully_sent_ids = [
-        m["id"] for m in pm_msgs if all((m["id"], cid) in delivered_set for cid in enabled_ids)
+        m["id"] for m in pm_msgs if all((m["id"], ch["id"]) in delivered_set
+                                       for ch in channels if eligible(m, ch))
     ]
     if fully_sent_ids:
         conn = db.get_conn(db_path)

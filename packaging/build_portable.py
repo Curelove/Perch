@@ -114,7 +114,7 @@ def build_portable(self_contained: bool = False, portable_flag: bool = False) ->
 
     # Smoke-test the bundled embedded Python directly!
     smoke = subprocess.run(
-        [str(py_dst / "python.exe"), "-X", "utf8", "-c", "import perch; from perch import server, notifiers; print('EMBED_OK', perch.APP_VERSION)"],
+        [str(py_dst / "python.exe"), "-B", "-X", "utf8", "-c", "import perch; from perch import server, notifiers; print('EMBED_OK', perch.APP_VERSION)"],
         cwd=str(stage),
         capture_output=True,
         text=True,
@@ -131,7 +131,7 @@ def build_portable(self_contained: bool = False, portable_flag: bool = False) ->
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for file in sorted(stage.rglob("*")):
-            if file.is_file():
+            if file.is_file() and "__pycache__" not in file.parts and file.suffix != ".pyc":
                 zf.write(file, arcname=f"Perch/{file.relative_to(stage).as_posix()}")
 
     sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()

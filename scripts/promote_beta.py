@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path
+import shutil
 import re
 import subprocess
 import sys
@@ -18,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 INIT_PY = ROOT / "perch" / "__init__.py"
 BUILD_APK_PY = ROOT / "android" / "build_apk.py"
 MANIFEST_XML = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+HTTP_JAVA = ROOT / "android/app/src/main/java/io/github/curelove/perch/LocalHttpServer.java"
+DESKTOP_PROJECT = ROOT / "desktop/PerchHost.csproj"
 README_MD = ROOT / "README.md"
 DIST_DIR = ROOT / "dist"
 
@@ -35,6 +38,20 @@ def run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess:
     if check and res.returncode != 0:
         raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(cmd)}")
     return res
+
+
+def sync_platform_versions(current: str, stable: str) -> None:
+    manifest = MANIFEST_XML.read_text(encoding="utf-8")
+    code = re.search(r'android:versionCode="(\d+)"', manifest)
+    if not code or f'android:versionName="{current}"' not in manifest:
+        raise RuntimeError("Check Android versionName and versionCode before promotion")
+    updated = manifest.replace(f'android:versionName="{current}"', f'android:versionName="{stable}"')
+    updated = updated.replace(code.group(), f'android:versionCode="{int(code[1])+1}"')
+    MANIFEST_XML.write_text(updated, encoding="utf-8")
+    for path in (HTTP_JAVA, DESKTOP_PROJECT):
+        src = path.read_text(encoding="utf-8")
+        if current in src:
+            path.write_text(src.replace(current, stable), encoding="utf-8")
 
 
 def main() -> int:
@@ -56,9 +73,9 @@ def main() -> int:
         return 0
 
     # 1. Update version strings
+    sync_platform_versions(cur_ver, stable_ver)
     INIT_PY.write_text(INIT_PY.read_text(encoding="utf-8").replace(f'"{cur_ver}"', f'"{stable_ver}"'), encoding="utf-8")
     BUILD_APK_PY.write_text(BUILD_APK_PY.read_text(encoding="utf-8").replace(f'"{cur_ver}"', f'"{stable_ver}"'), encoding="utf-8")
-    MANIFEST_XML.write_text(MANIFEST_XML.read_text(encoding="utf-8").replace(f'android:versionName="{cur_ver}"', f'android:versionName="{stable_ver}"'), encoding="utf-8")
 
     # 2. Switch README download links from beta tag to latest stable
     readme = README_MD.read_text(encoding="utf-8")
@@ -86,7 +103,10 @@ def main() -> int:
     run([sys.executable, "-X", "utf8", "packaging/build_portable.py", "--self-contained"])
     run([sys.executable, "-X", "utf8", "android/build_apk.py"])
 
+    windows_versioned = DIST_DIR / f"Perch-win-x64-{stable_tag}.zip"
+    shutil.copyfile(DIST_DIR / "Perch-win-x64-standalone.zip", windows_versioned)
     assets = [
+        windows_versioned,
         DIST_DIR / "Perch-win-x64-standalone.zip",
         DIST_DIR / f"Perch-android-{stable_tag}.apk",
     ]
@@ -95,11 +115,11 @@ def main() -> int:
     sums_path.write_text("\n".join(sums) + "\n", encoding="ascii")
 
     # 5. Commit, tag, push & publish Latest GitHub Release
-    run(["git", "add", "perch/__init__.py", "android/build_apk.py", "android/app/src/main/AndroidManifest.xml", "README.md", f"docs/releases/{stable_tag}.md"])
+    run(["git", "add", "perch/__init__.py", "android/build_apk.py", "android/app/src/main/AndroidManifest.xml", str(HTTP_JAVA), str(DESKTOP_PROJECT), "README.md", f"docs/releases/{stable_tag}.md"])
     run(["git", "commit", "-m", f"release: promote {stable_tag} from {beta_tag}"])
     run(["git", "push", "origin", "HEAD"])
-    run(["git", "tag", "-a", stable_tag, "-m", f"Release {stable_tag}"])
-    run(["git", "push", "origin", stable_tag])
+    # Create the tag with the release, so a tag-triggered build cannot race the signed APK.
+    target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
     gh_exe = r"C:\Program Files\GitHub CLI\gh.exe"
     run([
@@ -107,7 +127,7 @@ def main() -> int:
         *[str(a) for a in assets], str(sums_path),
         "--title", f"Perch {stable_tag}",
         "--notes-file", str(stable_notes),
-        "--latest", "--verify-tag",
+        "--latest", "--target", target,
     ])
     print(f"[DONE] Promoted {stable_tag} as Latest Release! Please run §5 online verification.")
     return 0

@@ -1151,3 +1151,11 @@ details.fold[open] > summary .chev { transform: rotate(90deg); }
   font-size: 0.84rem; font-weight: 600;
 }
 .pm-picked-tag button { border: 0; background: none; padding: 0; color: inherit; font-weight: 700; line-height: 1; }
+
+.fav-tabs { display:flex; gap:24px; margin:0 0 16px; border-bottom:1px solid var(--line); }
+.fav-tabs button { font:inherit; font-weight:600; background:none; color:var(--ink-2); border:0;
+  padding:2px 2px 11px; border-bottom:2px solid transparent; cursor:pointer; }
+.fav-tabs button:hover, .fav-tabs button[aria-pressed="true"] { color:var(--accent); }
+.fav-tabs button[aria-pressed="true"] { border-color:currentColor; }
+.fav-tabs span { font-variant-numeric:tabular-nums; margin-left:3px; }
+.fav-tabs ~ .dr-sec .row-sub { white-space:normal; overflow-wrap:anywhere; }

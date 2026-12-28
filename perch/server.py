@@ -55,10 +55,33 @@ def _read_body_json(handler: BaseHTTPRequestHandler) -> dict:
     clen = int(handler.headers.get("Content-Length") or 0)
     if clen <= 0:
         return {}
-    raw = handler.rfile.read(min(clen, 2 * 1024 * 1024))
+    if clen > 2 * 1024 * 1024:
+        handler.close_connection = True
+        raise ValueError("请求过大")
+    raw = handler.rfile.read(clen)
     if not raw:
         return {}
     return json.loads(raw.decode("utf-8", errors="replace"))
+
+
+def _folder_views(conn):
+    # Read the owner and rows from the same transaction, including old databases.
+    values = {k: json.loads(v) for k, v in conn.execute(
+        "SELECT key,value_json FROM settings WHERE key LIKE 'fav_lookup_%'")}
+    uid = str(values.get("fav_lookup_uid") or "")
+    ids = values.get("fav_lookup_ids")
+    wanted = set(ids) if isinstance(ids, list) else None
+    rows = conn.execute("""SELECT * FROM fav_folders WHERE enabled=1 OR owner_uid=?
+        ORDER BY enabled DESC, media_count DESC, title, media_id""", (int(uid) if uid.isdigit() else 0,))
+    current, enabled = [], []
+    for row in rows:
+        item = dict(row, enabled=bool(row["enabled"]), is_public=bool(row["is_public"]))
+        if item["enabled"]:
+            enabled.append(item)
+        if (str(row["owner_uid"] or "") == uid and (uid or values.get("fav_lookup_fid"))
+                and (wanted is None or row["media_id"] in wanted)):
+            current.append(item)
+    return current, enabled, values
 
 
 def _get_bootstrap_payload() -> dict:
@@ -69,23 +92,9 @@ def _get_bootstrap_payload() -> dict:
 
     conn = db.get_conn()
     try:
-        fav_rows = conn.execute(
-            "SELECT * FROM fav_folders ORDER BY enabled DESC, media_count DESC, title ASC"
-        ).fetchall()
-        fav_folders = [
-            {
-                "media_id": r["media_id"],
-                "owner_uid": int(r["owner_uid"]),
-                "owner_name": r["owner_name"],
-                "title": r["title"],
-                "media_count": int(r["media_count"]),
-                "is_public": bool(r["is_public"]),
-                "enabled": bool(r["enabled"]),
-                "last_synced_at": int(r["last_synced_at"]),
-                "last_error": r["last_error"],
-            }
-            for r in fav_rows
-        ]
+        conn.execute("BEGIN")
+        fav_folders, synced_folders, lookup = _folder_views(conn)
+        settings.update(lookup)
         log_rows = conn.execute("SELECT * FROM notify_logs ORDER BY id DESC LIMIT 15").fetchall()
         notify_logs = [dict(r) for r in log_rows]
         run_row = conn.execute("SELECT * FROM poll_runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -113,6 +122,7 @@ def _get_bootstrap_payload() -> dict:
         "settings": settings,
         "presets": list(clues.PRESETS.values()),
         "fav_folders": fav_folders,
+        "synced_folders": synced_folders,
         "notify_channels": channels,
         "channel_catalog": notifiers.CHANNEL_CATALOG,
         "smtp_presets": notifiers.SMTP_PRESETS,
@@ -157,6 +167,29 @@ class PerchHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        host = self.headers.get("Host", "").lower()
+        origin = self.headers.get("Origin")
+        local = self.server.server_address[0] in {"127.0.0.1", "::1"}
+        allowed = {"127.0.0.1", "localhost", "[::1]"}
+        port = self.server.server_port
+        if ((local and host not in {f"{h}:{port}" for h in allowed}
+             and not (port == 80 and host in allowed))
+                or (origin and origin.lower() not in {"http://" + host, "https://" + host})
+                or (self.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"})):
+            self.send_error(403, "Use the Perch window")
+            return False
+        return True
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        super().end_headers()
+
     def _send_json(self, obj: dict, status: int = 200) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -177,7 +210,7 @@ class PerchHandler(BaseHTTPRequestHandler):
     def _serve_static(self, rel_path: str) -> None:
         clean = rel_path.lstrip("/") or "index.html"
         target = (paths.UI_DIR / clean).resolve()
-        if not str(target).startswith(str(paths.UI_DIR.resolve())) or not target.is_file():
+        if not target.is_relative_to(paths.UI_DIR.resolve()) or not target.is_file():
             self._send_json({"ok": False, "error": "Not found"}, status=404)
             return
         ctype, _ = mimetypes.guess_type(str(target))
@@ -347,6 +380,10 @@ class PerchHandler(BaseHTTPRequestHandler):
                 refresh = qs.get("refresh", ["0"])[0] == "1"
                 if refresh:
                     st = db.get_settings()
+                    if st.get("fav_lookup_fid"):
+                        folders = scanner.add_fav_folder_by_media_id(st["fav_lookup_fid"])
+                        self._send_json({"ok": True, "fav_folders": folders})
+                        return
                     saved_uid = str(st.get("fav_lookup_uid") or "").strip()
                     cred = auth.load_session()
                     target_uid = int(saved_uid) if saved_uid.isdigit() else (int(cred.get("dedeuserid") or 0) if cred else 0)
@@ -359,26 +396,11 @@ class PerchHandler(BaseHTTPRequestHandler):
 
                 conn = db.get_conn()
                 try:
-                    rows = conn.execute(
-                        "SELECT * FROM fav_folders ORDER BY enabled DESC, media_count DESC, title ASC"
-                    ).fetchall()
-                    folders = [
-                        {
-                            "media_id": r["media_id"],
-                            "owner_uid": int(r["owner_uid"]),
-                            "owner_name": r["owner_name"],
-                            "title": r["title"],
-                            "media_count": int(r["media_count"]),
-                            "is_public": bool(r["is_public"]),
-                            "enabled": bool(r["enabled"]),
-                            "last_synced_at": int(r["last_synced_at"]),
-                            "last_error": r["last_error"],
-                        }
-                        for r in rows
-                    ]
+                    conn.execute("BEGIN")
+                    folders, synced, _ = _folder_views(conn)
                 finally:
                     conn.close()
-                self._send_json({"ok": True, "fav_folders": folders})
+                self._send_json({"ok": True, "fav_folders": folders, "synced_folders": synced})
                 return
 
             if path == "/api/notifiers":
@@ -499,13 +521,14 @@ class PerchHandler(BaseHTTPRequestHandler):
                 enabled = 1 if body.get("enabled") else 0
                 conn = db.get_conn()
                 try:
-                    conn.execute("UPDATE fav_folders SET enabled = ? WHERE media_id = ?", (enabled, fid))
+                    if not conn.execute("UPDATE fav_folders SET enabled = ? WHERE media_id = ?", (enabled, fid)).rowcount:
+                        raise ValueError("未找到该收藏夹，请刷新后重试")
                     conn.commit()
                 finally:
                     conn.close()
                 sync_res = None
                 if enabled and body.get("sync_now", True):
-                    sync_res = scanner.sync_enabled_fav_folders()
+                    sync_res = scanner.sync_enabled_fav_folders(media_id=fid)
                 self._send_json({"ok": True, "media_id": fid, "enabled": bool(enabled), "sync": sync_res})
                 return
 
@@ -598,7 +621,7 @@ class PerchHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/settings":
-                updated = db.update_settings(body)
+                updated = db.update_settings({k: v for k, v in body.items() if not k.startswith("fav_lookup_")})
                 _apply_network_from_settings(updated)
                 self._send_json({"ok": True, "settings": updated, "network": network.get_network_state()})
                 return

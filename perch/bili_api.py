@@ -435,7 +435,7 @@ def fetch_user_fav_folders(uid: int, *, prefer_auth: bool = True) -> list[dict]:
     out: list[dict] = []
     for f in items:
         attr = int(f.get("attr") or 0)
-        # Bilibili attr bit 1 (0x02): 0 = public, 1 = private
+        # Low bit set means private.
         is_private = bool(attr & 1)
         out.append({
             "media_id": str(f.get("id") or ""),
@@ -448,13 +448,16 @@ def fetch_user_fav_folders(uid: int, *, prefer_auth: bool = True) -> list[dict]:
     return out
 
 
-def fetch_fav_folder_videos(media_id: str, *, max_items: int = 30, prefer_auth: bool = True) -> list[dict]:
+def fetch_fav_folder_videos(media_id: str, *, max_items: int = 30, prefer_auth: bool = True, snapshot: dict | None = None) -> list[dict]:
     """Fetch videos in a fav folder. Public folders work with zero login."""
     ck = _logged_in_cookie() if prefer_auth else ""
     videos: list[dict] = []
     pn = 1
     ps = 20
-    while len(videos) < max_items:
+    total = None
+    has_more = True
+    consistent = True
+    while len(videos) < max_items and pn <= 10:
         url = (
             f"https://api.bilibili.com/x/v3/fav/resource/list"
             f"?media_id={urllib.parse.quote(str(media_id))}&pn={pn}&ps={ps}&platform=web"
@@ -465,6 +468,13 @@ def fetch_fav_folder_videos(media_id: str, *, max_items: int = 30, prefer_auth: 
             resp = network.bili_get_json(url, cookie="", timeout=10.0)
         _check_bili_code(resp, f"读取收藏夹内容({media_id})")
         data = resp.get("data") or {}
+        count = (data.get("info") or {}).get("media_count")
+        if type(count) is int and count >= 0:
+            consistent &= total in (None, count)
+            total = count
+        else:
+            consistent = False
+        has_more = data.get("has_more") is not False
         medias = data.get("medias") or []
         if not medias:
             break
@@ -490,6 +500,10 @@ def fetch_fav_folder_videos(media_id: str, *, max_items: int = 30, prefer_auth: 
             break
         pn += 1
         time.sleep(0.2)
+    if snapshot is not None:
+        if total is not None:
+            snapshot["total"] = total
+        snapshot["complete"] = consistent and not has_more and total == len(videos) == len({m["bvid"] for m in videos})
     return videos
 
 

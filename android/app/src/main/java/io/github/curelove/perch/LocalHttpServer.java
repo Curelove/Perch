@@ -127,7 +127,7 @@ public final class LocalHttpServer {
         }
         if ("GET".equals(method) && "/api/health".equals(path)) {
             JSONObject r = new JSONObject();
-            r.put("ok", true); r.put("app", "Perch"); r.put("platform", "android"); r.put("version", "2.0.0-beta.1");
+            r.put("ok", true); r.put("app", "Perch"); r.put("platform", "android"); r.put("version", "2.0.0");
             sendJson(out, 200, r);
             return;
         }
@@ -376,7 +376,7 @@ public final class LocalHttpServer {
         b.put("ok", true);
         b.put("app", "Perch");
         b.put("service", "perch-android-v2");
-        b.put("version", "2.0.0-beta.1 (Android)");
+        b.put("version", "2.0.0 (Android)");
         b.put("targets", targets);
         b.put("unread_total", unread);
         b.put("pm_rules", pmRules);

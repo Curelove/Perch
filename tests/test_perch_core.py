@@ -603,6 +603,83 @@ def test_legacy_migration() -> None:
         print(f"[PASS] test_legacy_migration (targets={res['imported_targets']}, signals={res['imported_signals']})")
 
 
+def test_fav_scope_and_partial_sync():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PERCH_DATA_DIR": td, "PERCH_SECRET_DIR": td}):
+        def folder(uid, fid):
+            return dict(media_id=fid, owner_uid=uid, owner_name="样例", title="默认收藏夹", media_count=35, is_public=True)
+        a, b = folder(1,"10001"), folder(2,"20001")
+        with patch.object(bili_api, "fetch_user_fav_folders", side_effect=[[a], [b], [], [a]]):
+            assert len(scanner.lookup_fav_folders_for_uid(1)) == 1
+            conn = db.get_conn()
+            conn.execute("UPDATE fav_folders SET enabled=1")
+            conn.commit()
+            assert [x["media_id"] for x in scanner.lookup_fav_folders_for_uid(2)] == ["20001"]
+            boot = server._get_bootstrap_payload()
+            assert [x["owner_uid"] for x in boot["fav_folders"]] == [2]
+            assert [x["owner_uid"] for x in boot["synced_folders"]] == [1]
+            scanner.lookup_fav_folders_for_uid(2)
+            assert server._get_bootstrap_payload()["fav_folders"] == []
+            scanner.lookup_fav_folders_for_uid(1)
+        with patch.object(bili_api, "fetch_fav_folder_meta", return_value=folder(1,"10002")):
+            scanner.add_fav_folder_by_media_id("10002")
+            assert [x["media_id"] for x in server._get_bootstrap_payload()["fav_folders"]] == ["10002"]
+        db.update_settings({"fav_auto_pause_removed": True})
+        ids = ["BV%010d" % i for i in range(36)]
+        conn.executemany("INSERT INTO targets(target_key,source_type,source_fav_id) VALUES (?,'fav','10001')", [(k,) for k in ids])
+        conn.commit()
+        def page(items, count, more):
+            return {"code":0, "data":{"medias":[{"bvid":x} for x in items],"info":{"media_count":count},"has_more":more}}
+        with patch.object(network,"bili_get_json",side_effect=[
+            page(ids[:20],35,True),page(ids[20:35],35,False),
+            page(ids[:1],2,False),page(ids[:2],2,False)
+        ]):
+            first = scanner.sync_enabled_fav_folders()
+            assert first["ok"] and not first["paused_keys"], first
+            assert conn.execute("SELECT media_count FROM fav_folders WHERE enabled=1").fetchone()[0] == 35
+            second = scanner.sync_enabled_fav_folders()
+            assert second["ok"] and not second["paused_keys"]
+            third = scanner.sync_enabled_fav_folders()
+            assert third["ok"] and set(third["paused_keys"]) == set(ids[2:]), third
+        conn.close()
+    print("[PASS] test_fav_scope_and_partial_sync")
+
+
+def test_pm_only_opt_in():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PERCH_DATA_DIR": td, "PERCH_SECRET_DIR": td}):
+        db.init_db()
+        db.upsert_pm_rule({"id":"pm_demo", "mode":"rule","name":"约稿"})
+        db.upsert_notify_channel("remote","generic_webhook","模拟",True,{})
+        conn = db.get_conn()
+        def push(n):
+            db.insert_pm_message_if_new(conn, dict(rule_id="pm_demo",fingerprint=str(n),talker_id=1,
+                                        sender_uid=1,content="约稿示例"+str(n),source_ts=1000+n))
+            conn.commit()
+        sent = []
+        def dispatch(ch, digest):
+            sent.append((ch["kind"],digest["text"]))
+            return {"ok": True}
+        with patch.object(notifiers,"dispatch_channel",side_effect=dispatch):
+            push(1)
+            assert notifiers.flush_pending_notifications()["sent"] == 1
+            assert [c for c,t in sent] == ["desktop_toast"]
+            push(2)
+            db.update_settings({"pm_external_notifications":True})
+            push(3)
+            assert notifiers.flush_pending_notifications()["sent"] == 2
+            external = [t for c,t in sent if c != "desktop_toast"]
+            assert len(external)==1 and "约稿示例3" in external[0] and "约稿示例2" not in external[0]
+            assert notifiers.flush_pending_notifications()["sent"] == 0
+            db.update_settings({"pm_external_notifications":False})
+            push(4)
+            assert notifiers.flush_pending_pm_notifications()["sent"] == 1
+            assert sent[-1][0] == "desktop_toast" and len(sent) == 4
+            assert not conn.execute("SELECT 1 FROM notify_logs WHERE summary LIKE '%约稿示例%'").fetchone()
+        conn.close()
+    print("[PASS] test_pm_only_opt_in")
+
+
 def test_live_zero_login_e2e() -> None:
     """Live zero-login test against real Bilibili APIs using isolated temp data & secret dirs."""
     with tempfile.TemporaryDirectory(prefix="perch_live_") as td:
@@ -663,6 +740,8 @@ if __name__ == "__main__":
     test_pm_poll_baseline_muted_and_desktop_toast()
     test_weixin_ilink_dpapi_and_send()
     test_legacy_migration()
+    test_fav_scope_and_partial_sync()
+    test_pm_only_opt_in()
     if "--live" in sys.argv:
         test_live_zero_login_e2e()
     print("\nALL_TESTS_PASSED")

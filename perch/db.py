@@ -41,6 +41,10 @@ DEFAULT_SETTINGS = {
     ),
     "fav_lookup_uid": "",
     "fav_lookup_name": "",
+    "fav_lookup_ids": None,  # Last successful snapshot, including an empty result
+    "fav_lookup_fid": "",
+    "pm_external_notifications": False,
+    "pm_external_after_id": 0,
 }
 
 
@@ -345,8 +349,17 @@ def update_settings(patch: dict, db_path: Path | None = None) -> dict:
     conn = get_conn(db_path)
     try:
         for k, v in patch.items():
-            if k not in DEFAULT_SETTINGS:
+            if k not in DEFAULT_SETTINGS or k == "pm_external_after_id":
                 continue
+            if k == "pm_external_notifications":
+                if type(v) is not bool:
+                    raise ValueError("请确认是否允许发送私信内容")
+                # Existing private matches never become eligible on opt-in.
+                if v:
+                    conn.execute("""UPDATE settings SET value_json=(
+                        SELECT CAST(COALESCE(MAX(id),0) AS TEXT) FROM pm_messages)
+                        WHERE key='pm_external_after_id' AND EXISTS (
+                        SELECT 1 FROM settings WHERE key='pm_external_notifications' AND value_json!='true')""")
             conn.execute(
                 "INSERT INTO settings(key, value_json) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",

@@ -4,6 +4,7 @@ smart annealing schedule, anti-risk circuit breaker, and public/private fav fold
 
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -976,104 +977,65 @@ def scan_target(
 
 # ===== Public / Private Fav Folders =====
 
-def add_fav_folder_by_media_id(media_id: str, db_path: Path | None = None) -> list[dict]:
-    """Bind a single public (or authorized private) fav folder directly by media_id/fid."""
-    db.init_db(db_path)
-    meta = bili_api.fetch_fav_folder_meta(media_id, prefer_auth=True)
+def _save_fav_result(folders, uid, name, fid, db_path):
+    """Commit the selected owner, result IDs and metadata together. Keep subscriptions intact."""
+    ids = list(dict.fromkeys(str(f["media_id"]) for f in folders if f.get("media_id")))
     conn = db.get_conn(db_path)
     try:
-        conn.execute(
-            """
-            INSERT INTO fav_folders(media_id, owner_uid, owner_name, title, media_count, is_public, enabled, last_synced_at, last_error)
-            VALUES (?, ?, ?, ?, ?, ?, 0, 0, '')
-            ON CONFLICT(media_id) DO UPDATE SET
-                owner_uid = excluded.owner_uid,
-                owner_name = CASE WHEN excluded.owner_name != '' THEN excluded.owner_name ELSE fav_folders.owner_name END,
-                title = excluded.title,
-                media_count = excluded.media_count,
-                is_public = excluded.is_public
-            """,
-            (
-                meta["media_id"],
-                meta["owner_uid"],
-                meta["owner_name"],
-                meta["title"],
-                meta["media_count"],
-                1 if meta["is_public"] else 0,
-            ),
-        )
-        conn.commit()
-        rows = conn.execute(
-            "SELECT * FROM fav_folders ORDER BY enabled DESC, media_count DESC, title ASC"
-        ).fetchall()
-        return [
-            {
-                "media_id": r["media_id"],
-                "owner_uid": int(r["owner_uid"]),
-                "owner_name": r["owner_name"],
-                "title": r["title"],
-                "media_count": int(r["media_count"]),
-                "is_public": bool(r["is_public"]),
-                "enabled": bool(r["enabled"]),
-                "last_synced_at": int(r["last_synced_at"]),
-                "last_error": r["last_error"],
-            }
-            for r in rows
-        ]
+        with conn:
+            for f in folders:
+                if not f.get("media_id"):
+                    continue
+                conn.execute("""
+                    INSERT INTO fav_folders(media_id, owner_uid, owner_name, title, media_count, is_public)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(media_id) DO UPDATE SET
+                        owner_name = CASE WHEN excluded.owner_name = '' AND excluded.owner_uid = owner_uid
+                            THEN owner_name ELSE excluded.owner_name END,
+                        owner_uid = excluded.owner_uid, title = excluded.title,
+                        media_count = excluded.media_count, is_public = excluded.is_public
+                """, (str(f["media_id"]), uid, name, f["title"], f["media_count"], int(f["is_public"])))
+            for key, value in (("fav_lookup_uid", str(uid or "")), ("fav_lookup_name", name),
+                               ("fav_lookup_fid", fid), ("fav_lookup_ids", ids)):
+                conn.execute("INSERT OR REPLACE INTO settings(key,value_json) VALUES (?,?)",
+                             (key, json.dumps(value, ensure_ascii=False)))
+            wanted = set(ids)
+            rows = conn.execute("SELECT * FROM fav_folders WHERE owner_uid=? ORDER BY enabled DESC, media_count DESC, title", (uid,))
+            return [dict(r, enabled=bool(r["enabled"]), is_public=bool(r["is_public"]))
+                    for r in rows if r["media_id"] in wanted]
     finally:
         conn.close()
+
+
+def add_fav_folder_by_media_id(media_id: str, db_path: Path | None = None) -> list[dict]:
+    db.init_db(db_path)
+    meta = bili_api.fetch_fav_folder_meta(media_id, prefer_auth=True)
+    return _save_fav_result([meta], int(meta["owner_uid"]), meta["owner_name"], str(meta["media_id"]), db_path)
 
 
 def lookup_fav_folders_for_uid(uid: int, owner_name: str = "", db_path: Path | None = None) -> list[dict]:
-    """Fetch public (and private if logged in as uid) fav folders and store them in fav_folders."""
     db.init_db(db_path)
     remote = bili_api.fetch_user_fav_folders(uid, prefer_auth=True)
-    db.update_settings({"fav_lookup_uid": str(uid), "fav_lookup_name": owner_name}, db_path=db_path)
-
-    conn = db.get_conn(db_path)
-    try:
-        for f in remote:
-            conn.execute(
-                """
-                INSERT INTO fav_folders(media_id, owner_uid, owner_name, title, media_count, is_public, enabled, last_synced_at, last_error)
-                VALUES (?, ?, ?, ?, ?, ?, 0, 0, '')
-                ON CONFLICT(media_id) DO UPDATE SET
-                    owner_uid = excluded.owner_uid,
-                    owner_name = CASE WHEN excluded.owner_name != '' THEN excluded.owner_name ELSE fav_folders.owner_name END,
-                    title = excluded.title,
-                    media_count = excluded.media_count,
-                    is_public = excluded.is_public
-                """,
-                (f["media_id"], int(uid), owner_name, f["title"], f["media_count"], 1 if f["is_public"] else 0),
-            )
-        conn.commit()
-        rows = conn.execute(
-            "SELECT * FROM fav_folders ORDER BY enabled DESC, media_count DESC, title ASC"
-        ).fetchall()
-        return [
-            {
-                "media_id": r["media_id"],
-                "owner_uid": int(r["owner_uid"]),
-                "owner_name": r["owner_name"],
-                "title": r["title"],
-                "media_count": int(r["media_count"]),
-                "is_public": bool(r["is_public"]),
-                "enabled": bool(r["enabled"]),
-                "last_synced_at": int(r["last_synced_at"]),
-                "last_error": r["last_error"],
-            }
-            for r in rows
-        ]
-    finally:
-        conn.close()
+    return _save_fav_result(remote, int(uid), owner_name, "", db_path)
 
 
-def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
+_FAV_LOCK = threading.Lock()
+
+
+def sync_enabled_fav_folders(db_path: Path | None = None, *, media_id: str = "") -> dict:
+    with _FAV_LOCK:
+        return _sync_folders(db_path, media_id)
+
+
+def _sync_folders(db_path, media_id):
     db.init_db(db_path)
     settings = db.get_settings(db_path)
     conn = db.get_conn(db_path)
     try:
-        enabled_rows = conn.execute("SELECT * FROM fav_folders WHERE enabled = 1").fetchall()
+        enabled_rows = conn.execute(
+            "SELECT * FROM fav_folders WHERE enabled=1 AND (?='' OR media_id=?)",
+            (media_id, media_id),
+        ).fetchall()
     finally:
         conn.close()
 
@@ -1086,7 +1048,8 @@ def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
         fid = str(frow["media_id"])
         ftitle = str(frow["title"])
         try:
-            medias = bili_api.fetch_fav_folder_videos(fid, max_items=30, prefer_auth=True)
+            snapshot = {}
+            medias = bili_api.fetch_fav_folder_videos(fid, max_items=30, prefer_auth=True, snapshot=snapshot)
             live_bvids = {m["bvid"] for m in medias}
 
             conn = db.get_conn(db_path)
@@ -1101,6 +1064,9 @@ def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
             for m in medias:
                 bv = m["bvid"]
                 if bv not in existing_map:
+                    with closing(db.get_conn(db_path)) as check:
+                        if not check.execute("SELECT 1 FROM fav_folders WHERE media_id=? AND enabled=1", (fid,)).fetchone():
+                            break
                     res = add_target(
                         bv,
                         watch_note=f"来自收藏夹「{ftitle}」",
@@ -1112,9 +1078,11 @@ def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
                     )
                     if res.get("ok"):
                         added_keys.append(bv)
+                        existing_map[bv] = {"source_type": "new"}
                     time.sleep(0.3)
 
-            if settings.get("fav_auto_pause_removed", False):
+            # A partial page, missing count or inaccessible item is never evidence of removal.
+            if settings.get("fav_auto_pause_removed", False) and snapshot.get("complete"):
                 conn = db.get_conn(db_path)
                 try:
                     for tk, info in existing_map.items():
@@ -1124,11 +1092,13 @@ def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
                             and info["status"] == "watching"
                             and tk not in live_bvids
                         ):
-                            conn.execute(
-                                "UPDATE targets SET status = 'paused', updated_at = ? WHERE target_key = ?",
-                                (now, tk),
-                            )
-                            paused_keys.append(tk)
+                            if conn.execute(
+                                """UPDATE targets SET status='paused', updated_at=?
+                                   WHERE target_key=? AND status='watching' AND source_fav_id=?
+                                   AND EXISTS(SELECT 1 FROM fav_folders WHERE media_id=? AND enabled=1)""",
+                                (now, tk, fid, fid),
+                            ).rowcount:
+                                paused_keys.append(tk)
                     conn.commit()
                 finally:
                     conn.close()
@@ -1137,7 +1107,7 @@ def sync_enabled_fav_folders(db_path: Path | None = None) -> dict:
             try:
                 conn.execute(
                     "UPDATE fav_folders SET last_synced_at = ?, last_error = '', media_count = ? WHERE media_id = ?",
-                    (now, len(medias), fid),
+                    (now, snapshot.get("total", frow["media_count"]), fid),
                 )
                 conn.commit()
             finally:

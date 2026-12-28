@@ -122,8 +122,8 @@
         <p>B 站私信属于个人消息，无法免登录读取。扫码登录后，你可以在 Perch 里指定等某人回信，或为海量私信定制精准筛选规则。</p>
         <ul class="pm-gate-pts">
           <li>${icon('check')}<span><b>全程只读，绝不改动账号：</b>不点已读、不发消息、不会消掉你 B 站原本的红点</span></li>
-          <li>${icon('check')}<span><b>普通用户问事等回复：</b>选定 UP 主或好友，对方一回私信立刻弹窗与手机提醒</span></li>
-          <li>${icon('check')}<span><b>大粉主播筛重要私信：</b>按互关/粉丝/未关注、粉丝数与等级区间、认证身份与商单/约稿词自动捞出</span></li>
+          <li>${icon('check')}<span><b>普通用户问事等回复：</b>选定 UP 主或好友，有新回复时在电脑上提醒</span></li>
+          <li>${icon('check')}<span><b>筛选重要私信：</b>按互关/粉丝/未关注、粉丝数与等级区间、认证身份与商单/约稿词自动捞出</span></li>
         </ul>
         <button class="btn btn-primary" data-action="open-login">${icon('qr')}扫码登录 B 站</button>
       </div></div>`;
@@ -200,7 +200,7 @@
         <div class="pm-empty-cards">
           <div class="pm-scen-card">
             <h3>1. 给某人发了私信，想第一时间等回复</h3>
-            <p>可以从最近私信联系人里点一下直接选中，或粘贴对方主页链接/昵称。对方一回复，电脑浮窗和手机马上提醒。</p>
+            <p>可以从最近私信联系人里点一下直接选中，或粘贴对方主页链接/昵称。收到新回复时，默认只在本机提醒。</p>
             <div><button class="btn btn-primary" data-pm-action="new-person">${icon('user')}选择要等的人</button></div>
           </div>
           <div class="pm-scen-card">
