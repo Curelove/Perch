@@ -5,6 +5,7 @@ __pycache__/
 *.db-shm
 .agent-state/
 .local-secrets/
+backups/
 data/
 dist/
 runtime/

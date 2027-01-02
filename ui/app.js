@@ -86,7 +86,7 @@
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
     if (!res.ok || !data || data.ok === false) {
-      const msg = (data && (data.error || data.message)) || `请求没有成功（${res.status}）`;
+      const msg = (data && (data.message || data.error)) || `请求没有成功（${res.status}）`;
       const err = new Error(msg);
       err.status = res.status;
       err.data = data;
@@ -119,9 +119,12 @@
     } catch (e) {
       const ta = document.createElement('textarea');
       ta.value = s;
+      ta.setAttribute('readonly', '');
       ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
+      try { ta.setSelectionRange(0, s.length); } catch (e3) { /* ignore */ }
       let ok = false;
       try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
       ta.remove();
@@ -270,6 +273,7 @@
     pmRules: [],
     pmPresets: [],
     pmUnreadTotal: 0,
+    appSources: [],
     weixinStatus: null,
     activeTab: 'video',
     settings: {},
@@ -313,9 +317,12 @@
     app: $('#app'),
     videoMain: $('#video-main'),
     pmMain: $('#pm-main'),
+    appsMain: $('#apps-main'),
     modeTabs: $('#mode-tabs'),
     videoTabBadge: $('#video-tab-badge'),
     pmTabBadge: $('#pm-tab-badge'),
+    appsTabBtn: $('#apps-tab-btn'),
+    appsTabBadge: $('#apps-tab-badge'),
     pasteForm: $('#paste-form'),
     pasteInput: $('#paste-input'),
     pasteKind: $('#paste-kind'),
@@ -376,6 +383,8 @@
     S.pmRules = Array.isArray(b.pm_rules) ? b.pm_rules : [];
     S.pmPresets = Array.isArray(b.pm_presets) ? b.pm_presets : [];
     S.pmUnreadTotal = Number(b.pm_unread_total) || 0;
+    S.appSourcesAvailable = b.app_sources_available !== false;
+    S.appSources = Array.isArray(b.app_sources) ? b.app_sources : [];
     S.weixinStatus = b.weixin_status || null;
     S.settings = b.settings || {};
     S.presets = Array.isArray(b.presets) ? b.presets : [];
@@ -400,6 +409,7 @@
       if (!b.auth) scheduleAuthProbe();
       renderAll();
       handleFocusParam();
+      window.chrome?.webview?.postMessage('perch-ready');
       return;
     }
 
@@ -408,6 +418,7 @@
     renderList();
     renderListFoot();
     if (window.PerchPM && window.PerchPM.onBootUpdate) window.PerchPM.onBootUpdate();
+    if (window.PerchApps && window.PerchApps.onBootUpdate) window.PerchApps.onBootUpdate();
 
     // 选中条目有新动静时，悄悄刷新详情
     if (S.selectedKey) {
@@ -441,6 +452,7 @@
     renderList();
     renderListFoot();
     if (window.PerchPM && window.PerchPM.onBootUpdate) window.PerchPM.onBootUpdate();
+    if (window.PerchApps && window.PerchApps.onBootUpdate) window.PerchApps.onBootUpdate();
     renderDetail();
   }
 
@@ -565,6 +577,17 @@
       el.pmTabBadge.textContent = S.pmUnreadTotal > 0 ? (S.pmUnreadTotal > 99 ? '99+' : String(S.pmUnreadTotal)) : '';
       el.pmTabBadge.classList.toggle('has', S.pmUnreadTotal > 0);
     }
+    const appSources = Array.isArray(S.appSources) ? S.appSources : [];
+    const hasApps = appSources.length > 0;
+    if (el.appsTabBtn) el.appsTabBtn.hidden = !hasApps;
+    if (el.appsTabBadge) {
+      const appUnread = appSources.reduce((acc, s) => {
+        if (!s || s.status === 'revoked' || s.state === 'revoked') return acc;
+        return acc + (Number(s.unread) || 0);
+      }, 0);
+      el.appsTabBadge.textContent = appUnread > 0 ? (appUnread > 99 ? '99+' : String(appUnread)) : '';
+      el.appsTabBadge.classList.toggle('has', appUnread > 0);
+    }
     $$('.mode-tab', el.modeTabs).forEach((b) => {
       const on = b.dataset.tab === S.activeTab;
       b.classList.toggle('is-on', on);
@@ -573,14 +596,21 @@
   }
 
   function switchTab(tab) {
-    const next = tab === 'pm' ? 'pm' : 'video';
+    const hasApps = Array.isArray(S.appSources) && S.appSources.length > 0;
+    const next = tab === 'pm' ? 'pm' : (tab === 'apps' && hasApps ? 'apps' : 'video');
     S.activeTab = next;
+    document.body.classList.toggle('tab-non-video', next !== 'video');
     renderBanners();
     if (el.videoMain) el.videoMain.hidden = next !== 'video';
     if (el.pmMain) el.pmMain.hidden = next !== 'pm';
+    if (el.appsMain) el.appsMain.hidden = next !== 'apps';
     if (el.pasteForm) el.pasteForm.style.visibility = next === 'video' ? '' : 'hidden';
     renderTopbar();
     if (next === 'pm' && window.PerchPM && window.PerchPM.render) window.PerchPM.render();
+    if (next === 'apps' && window.PerchApps) {
+      if (window.PerchApps.onTabEnter) window.PerchApps.onTabEnter();
+      else if (window.PerchApps.render) window.PerchApps.render();
+    }
   }
 
   // =========================================================
@@ -1359,7 +1389,7 @@
     img.src = imgUrl(u, true);
   }
 
-  function closeLightbox() { S.lb = null; el.lightbox.hidden = true; el.lightbox.innerHTML = ''; }
+  function closeLightbox() { S.lb = null; el.lightbox.hidden = true; el.lightbox.innerHTML = ''; resumeCardFocus(); }
   function lbStep(n) { if (!S.lb) return; S.lb.i = (S.lb.i + n + S.lb.urls.length) % S.lb.urls.length; renderLightbox(); }
 
   // =========================================================
@@ -1390,16 +1420,20 @@
 
   function showModal(kind, html) {
     modalKind = kind;
+    el.modal.classList.remove('is-wide');
     el.modal.innerHTML = html;
     el.modalLayer.hidden = false;
   }
 
   function closeModal() {
-    if (modalKind === 'login') stopQr();
+    const prevKind = modalKind;
+    if (prevKind === 'login') stopQr();
     if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(false); }
     modalKind = null;
     el.modalLayer.hidden = true;
     el.modal.innerHTML = '';
+    if (window.PerchApps && window.PerchApps.onModalClose) window.PerchApps.onModalClose(prevKind);
+    resumeCardFocus();
   }
 
   function confirmDialog({ title, body, okText = '确定', danger = false }) {
@@ -1423,8 +1457,10 @@
     confirmResolve = null;
     modalKind = null;
     el.modalLayer.hidden = true;
+    el.modal.classList.remove('is-wide');
     el.modal.innerHTML = '';
     if (r) r(yes);
+    resumeCardFocus();
   }
 
   // =========================================================
@@ -1596,6 +1632,7 @@
     if (!S.drawer) return;
     if (S.drawer === 'settings') flushSettingText();
     S.drawer = null;
+    resumeCardFocus();
     el.drawer.classList.add('is-leaving');
     el.scrim.hidden = true;
     renderTopbar();
@@ -2186,6 +2223,8 @@ ${S.isAndroid ? '' : `          <div class="set-row"><div class="opt-text"><div 
         </div>
       </div>
 
+      ${(!S.isAndroid && window.PerchApps && window.PerchApps.settingsCardHTML) ? window.PerchApps.settingsCardHTML() : ''}
+
       <details class="paper fold fold-card" id="adv-fold" ${S.advOpen ? 'open' : ''}>
         <summary>${icon('chevron', 'chev')}高级选项<span class="muted" style="font-weight:400;font-size:.84rem">一般不用动</span></summary>
         <div class="fold-body">
@@ -2288,17 +2327,75 @@ ${S.isAndroid ? '' : `          <div class="set-row set-col" style="border-top:1
   // =========================================================
   // 聚焦参数 ?focus=<target_key>
   // =========================================================
-  function handleFocusParam() {
+  // Only the most recent click matters. Never replace an editor to deliver a card.
+  let pendingCard = null;
+  let focusingCard = false;
+
+  function focusBlocked(card) {
+    return modalKind || S.lb || (S.drawer && !(card.fromAdd && S.drawer === 'settings'))
+      || ((S.activeTab === 'apps' || card.tab === 'apps') && window.PerchApps?.isEditing())
+      || ((S.activeTab === 'pm' || card.tab === 'pm') && window.PerchPM?.isEditing());
+  }
+
+  function resumeCardFocus() {
+    if (!pendingCard || focusingCard || focusBlocked(pendingCard)) return;
+    focusingCard = true;
+    // A card may come from an item created since the last 30-second refresh.
+    loadBoot({ silent: true }).then((ok) => {
+      const card = pendingCard;
+      if (focusBlocked(card)) return;
+      pendingCard = null;
+      if (!ok) { toast('无法刷新提醒，请稍后再试', 'err'); return; }
+      closeMenu();
+      if (card.fromAdd && S.drawer === 'settings') closeDrawer();
+      handleFocusParam(card.query);
+    }).finally(() => { focusingCard = false; });
+  }
+
+  window.chrome?.webview?.addEventListener('message', ({ data }) => {
+    if (data?.type !== 'perch-focus' || typeof data.path !== 'string' || !data.path.startsWith('/?')) return;
+    const query = data.path.slice(2);
+    pendingCard = { query, tab: new URLSearchParams(query).get('tab'), fromAdd: modalKind === 'app-source' };
+    if (focusBlocked(pendingCard)) toast('已保留当前内容，结束编辑或关闭窗口内的面板后将打开提醒');
+    resumeCardFocus();
+  });
+
+  function handleFocusParam(query = null) {
     let key = '';
     let tab = '';
     let pmRule = '';
+    let appSource = '';
     try {
-      const qs = new URLSearchParams(location.search);
+      const qs = new URLSearchParams(query ?? location.search);
       key = qs.get('focus') || '';
       tab = qs.get('tab') || '';
       pmRule = qs.get('pm_rule') || '';
-      if (!key && location.hash.startsWith('#focus=')) key = decodeURIComponent(location.hash.slice(7));
+      appSource = qs.get('source') || '';
+      if (query === null && !key && location.hash.startsWith('#focus=')) key = decodeURIComponent(location.hash.slice(7));
     } catch (e) { key = ''; }
+    if (query !== null && appSource && !S.appSources.some((s) => s.id === appSource)) {
+      toast('这个应用提醒已不存在', 'info');
+      return;
+    }
+    if (tab === 'apps' || appSource) {
+      try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
+      const list = Array.isArray(S.appSources) ? S.appSources : [];
+      if (list.length) {
+        if (appSource) {
+          const hit = list.find((s) => s && s.id === appSource);
+          if (hit) {
+            if (window.PerchApps && window.PerchApps.selectSource) window.PerchApps.selectSource(appSource);
+          } else {
+            toast('这个应用提醒已不存在', 'info');
+          }
+        }
+        switchTab('apps');
+      } else {
+        if (appSource) toast('这个应用提醒已不存在', 'info');
+        switchTab('video');
+      }
+      return;
+    }
     if (tab === 'pm' || pmRule) {
       try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
       switchTab('pm');
@@ -2617,11 +2714,12 @@ ${S.isAndroid ? '' : `          <div class="set-row set-col" style="border-top:1
       if (e.key === 'ArrowRight') lbStep(1);
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L')) { e.preventDefault(); el.pasteInput.focus(); el.pasteInput.select(); }
+    if (S.activeTab === 'video' && (e.ctrlKey || e.metaKey) && (e.key === 'l' || e.key === 'L')) { e.preventDefault(); el.pasteInput.focus(); el.pasteInput.select(); }
   });
 
   // 在空白处 Ctrl+V：直接把 B 站链接放进顶部输入框
   document.addEventListener('paste', (e) => {
+    if (S.activeTab !== 'video') return;
     const t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     if (modalKind || S.drawer || S.lb) return;
@@ -2646,12 +2744,12 @@ ${S.isAndroid ? '' : `          <div class="set-row set-col" style="border-top:1
   setInterval(() => { if (S.offline) loadBoot({ silent: true }); }, 6000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S.loaded) loadBoot({ silent: true }); });
 
-  // 暴露内部桥接供 pm.js 复用同一套主题、弹窗与请求工具
+  // 暴露内部桥接供 pm.js / apps.js 复用同一套主题、弹窗与请求工具
   window.__perch = {
     S, el, $, $$, enc, esc, icon, imgUrl, fmtNum, relTime, fullDate,
     api, toast, copyText, openUrl, openLogin, showModal, closeModal, confirmDialog,
-    loadBoot, renderTopbar, renderDrawer, switchTab,
-    getModalKind: () => modalKind,
+    closeDrawer, openMenu, loadBoot, renderTopbar, renderDrawer, flushSettingText, switchTab,
+    getModalKind: () => modalKind, resumeCardFocus,
   };
 
   // ---------- 启动 ----------

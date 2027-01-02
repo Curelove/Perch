@@ -23,7 +23,7 @@ BUILD_DIR = ANDROID_DIR / "build"
 DIST_DIR = ROOT / "dist"
 SECRETS_DIR = ROOT / ".local-secrets"
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0-beta.1"
 
 
 def _detect_java_home() -> Path:

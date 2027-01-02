@@ -31,7 +31,12 @@ jobs:
           python-version: "3.12"
 
       - name: Run unit tests
-        run: python -X utf8 tests/test_perch_core.py
+        run: |
+          python -X utf8 tests/test_perch_core.py
+          python -X utf8 tests/test_app_sources.py
+          python -X utf8 tests/test_app_health.py
+          python -X utf8 tests/test_card_queue.py
+          python -X utf8 tests/test_app_update.py
 
       - name: Build Windows portable bundle (zero Python/runtime install required)
         run: python -X utf8 packaging/build_portable.py --self-contained

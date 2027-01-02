@@ -325,6 +325,8 @@ def init_db(db_path: Path | None = None) -> None:
             VALUES ('desktop_toast', 'desktop_toast', '电脑桌面弹窗', 1, '{}')
             """
         )
+        from perch import app_sources
+        app_sources.init_tables(conn)
         conn.commit()
     finally:
         conn.close()

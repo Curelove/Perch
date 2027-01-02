@@ -77,6 +77,7 @@
       <div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="功能分区">
         <button type="button" role="tab" class="mode-tab is-on" data-action="switch-tab" data-tab="video" aria-selected="true">蹲视频<em id="video-tab-badge"></em></button>
         <button type="button" role="tab" class="mode-tab" data-action="switch-tab" data-tab="pm" aria-selected="false">蹲私信<em id="pm-tab-badge"></em></button>
+        <button type="button" role="tab" class="mode-tab" id="apps-tab-btn" data-action="switch-tab" data-tab="apps" aria-selected="false" hidden>应用提醒<em id="apps-tab-badge"></em></button>
       </div>
 
       <form class="paste" id="paste-form" autocomplete="off">
@@ -146,6 +147,9 @@
 
     <!-- 蹲私信独立分区 -->
     <main class="main pm-main" id="pm-main" hidden aria-label="蹲私信"></main>
+
+    <!-- 本机应用提醒独立分区 -->
+    <main class="main apps-main" id="apps-main" hidden aria-label="应用提醒"></main>
   </div>
 
   <!-- 抽屉（收藏夹 / 提醒 / 设置） -->
@@ -168,5 +172,6 @@
 
   <script src="/app.js"></script>
   <script src="/pm.js"></script>
+  <script src="/apps.js"></script>
 </body>
 </html>

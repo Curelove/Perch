@@ -14,7 +14,7 @@ namespace PerchHost;
 
 public sealed class ToastEventData
 {
-    public string Category { get; set; } = "video"; // video | pm | test
+    public string Category { get; set; } = "video"; // video | pm | app | test
     public string BadgeText { get; set; } = "蹲更提醒";
     public string Title { get; set; } = "Perch";
     public string Body { get; set; } = "";
@@ -22,6 +22,7 @@ public sealed class ToastEventData
     public List<string> Tags { get; set; } = new();
     public string TargetKey { get; set; } = "";
     public string PmRuleId { get; set; } = "";
+    public string AppSourceId { get; set; } = "";
     public string JumpUrl { get; set; } = "";
     public bool Sound { get; set; } = true;
     public int DurationSec { get; set; } = 8;
@@ -118,6 +119,7 @@ internal sealed class ToastCardForm : Form
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     private readonly ToastEventData _data;
+    internal bool IsApp => _data.Category == "app";
     private readonly Action<ToastEventData> _onOpenApp;
     private readonly Action<ToastEventData> _onOpenExternal;
     private readonly System.Windows.Forms.Timer _tickTimer;
@@ -127,12 +129,34 @@ internal sealed class ToastCardForm : Form
     private Image? _avatarImg;
     private readonly Icon? _fallbackIcon;
 
+    private Rectangle _avatarRect;
     private Rectangle _closeRect;
+    private Rectangle _titleRect;
+    private Rectangle _bodyRect;
+    private Rectangle _tagRect;
     private Rectangle _btnOpenRect;
     private Rectangle _btnJumpRect;
+    private int _accentBarW;
+    private int _tx;
+    private int _contentW;
+    private int _badgeY;
+    private int _badgeH;
+    private int _badgeMaxW;
+    private int _badgePadX;
+    private int _badgeRadius;
+    private int _metaOffsetX;
+    private int _metaY;
+    private int _metaW;
+    private int _metaH;
+    private int _btnRadius;
+    private int _progH;
     private int _hoverBtn = 0; // 0=none, 1=close, 2=open, 3=jump
 
+    private float DpiScale => DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
+    private int S(float px) => (int)Math.Round(px * DpiScale);
+
     public ToastCardForm(
+        Rectangle workArea,
         ToastEventData data,
         int port,
         HttpClient http,
@@ -146,13 +170,19 @@ internal sealed class ToastCardForm : Form
         _onOpenExternal = onOpenExternal;
         _totalMs = Math.Clamp(data.DurationSec, 4, 20) * 1000;
 
-        FormBorderStyle = FormBorderStyle.None;
+        // Create the native handle well inside the destination monitor, even
+        // when its taskbar sits below the primary display's physical bounds.
         StartPosition = FormStartPosition.Manual;
+        Location = new Point(workArea.Left + workArea.Width / 2, workArea.Top + workArea.Height / 2);
+        AutoScaleMode = AutoScaleMode.None;
+        ControlBox = false;
+        Text = "";
+        FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        ClientSize = new Size(392, string.IsNullOrWhiteSpace(BuildTagLine()) ? 142 : 162);
         Cursor = Cursors.Hand;
+        ComputeLayout(resizeForm: true);
 
         HandleCreated += (_, _) =>
         {
@@ -176,7 +206,8 @@ internal sealed class ToastCardForm : Form
                     Close();
                     return;
                 }
-                Invalidate(new Rectangle(0, ClientSize.Height - 5, ClientSize.Width, 5));
+                int stripH = Math.Max(5, S(5));
+                Invalidate(new Rectangle(0, ClientSize.Height - stripH, ClientSize.Width, stripH));
             }
         };
         _tickTimer.Start();
@@ -245,6 +276,70 @@ internal sealed class ToastCardForm : Form
         return string.Join(" · ", _data.Tags);
     }
 
+    private void ComputeLayout(bool resizeForm = true)
+    {
+        bool hasTags = !string.IsNullOrWhiteSpace(BuildTagLine());
+        if (resizeForm)
+        {
+            Size target = new Size(S(392), S(hasTags ? 162 : 142));
+            if (Size != target)
+                Size = target;
+        }
+
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+
+        _accentBarW = Math.Max(3, S(4));
+        _avatarRect = new Rectangle(S(16), S(16), S(44), S(44));
+        _closeRect = new Rectangle(w - S(32), S(10), S(22), S(22));
+        _tx = S(72);
+        _contentW = Math.Max(S(120), w - _tx - S(16));
+
+        _badgeY = S(14);
+        _badgeH = S(20);
+        _badgeMaxW = S(160);
+        _badgePadX = S(10);
+        _badgeRadius = Math.Max(3, S(5));
+
+        _metaOffsetX = S(8);
+        _metaY = S(15);
+        _metaW = S(60);
+        _metaH = S(18);
+
+        _titleRect = new Rectangle(_tx, S(38), Math.Max(S(80), _contentW - S(14)), S(22));
+        _bodyRect = new Rectangle(_tx, S(62), _contentW, S(38));
+        _tagRect = new Rectangle(_tx, S(102), _contentW, S(18));
+
+        int btnY = h - S(38);
+        int btnH = S(26);
+        _btnRadius = Math.Max(3, S(6));
+        _progH = Math.Max(2, S(3));
+
+        bool isApp = string.Equals(_data.Category, "app", StringComparison.OrdinalIgnoreCase);
+        _btnOpenRect = new Rectangle(_tx, btnY, S(isApp ? 92 : 84), btnH);
+        if (!isApp && !string.IsNullOrWhiteSpace(_data.JumpUrl))
+        {
+            _btnJumpRect = new Rectangle(_btnOpenRect.Right + S(8), btnY, S(90), btnH);
+        }
+        else
+        {
+            _btnJumpRect = Rectangle.Empty;
+        }
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        ComputeLayout(resizeForm: true);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ComputeLayout(resizeForm: true);
+        Invalidate();
+    }
+
     private async Task LoadAvatarAsync(HttpClient http, int port, string rawUrl)
     {
         try
@@ -274,6 +369,7 @@ internal sealed class ToastCardForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        ComputeLayout(resizeForm: false);
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -297,14 +393,14 @@ internal sealed class ToastCardForm : Form
 
         // Left warm accent bar
         using (var barBrush = new SolidBrush(accent))
-            g.FillRectangle(barBrush, 0, 0, 4, h);
+            g.FillRectangle(barBrush, 0, 0, _accentBarW, h);
 
         // Subtle outer border
         using (var borderPen = new Pen(border, 1f))
             g.DrawRectangle(borderPen, 0, 0, w - 1, h - 1);
 
-        // Circular avatar (44x44)
-        var avRect = new Rectangle(16, 16, 44, 44);
+        // Circular avatar
+        var avRect = _avatarRect;
         if (_avatarImg != null)
         {
             using var path = new GraphicsPath();
@@ -335,92 +431,132 @@ internal sealed class ToastCardForm : Form
         }
 
         // Top-right close button
-        _closeRect = new Rectangle(w - 32, 10, 22, 22);
         if (_hoverBtn == 1)
         {
             using var hb = new SolidBrush(btnHover);
             g.FillEllipse(hb, _closeRect);
         }
-        using (var xPen = new Pen(muted, 1.5f))
+        int xPad = Math.Max(4, S(6));
+        using (var xPen = new Pen(muted, Math.Max(1.2f, 1.5f * DpiScale)))
         {
-            g.DrawLine(xPen, _closeRect.X + 6, _closeRect.Y + 6, _closeRect.Right - 6, _closeRect.Bottom - 6);
-            g.DrawLine(xPen, _closeRect.Right - 6, _closeRect.Y + 6, _closeRect.X + 6, _closeRect.Bottom - 6);
+            g.DrawLine(xPen, _closeRect.X + xPad, _closeRect.Y + xPad, _closeRect.Right - xPad, _closeRect.Bottom - xPad);
+            g.DrawLine(xPen, _closeRect.Right - xPad, _closeRect.Y + xPad, _closeRect.X + xPad, _closeRect.Bottom - xPad);
         }
 
         // Badge pill + timestamp
-        int tx = 72;
-        int contentW = w - tx - 16;
-        using var fBadge = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold);
-        using var fTitle = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
-        using var fBody = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular);
-        using var fMeta = new Font("Microsoft YaHei UI", 8f, FontStyle.Regular);
-        using var fBtn = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+        // Match text to the same monitor as the card, not the primary display's GDI DPI.
+        Font CardFont(float points, FontStyle style = FontStyle.Regular) =>
+            new("Microsoft YaHei UI", points * DeviceDpi / 72f, style, GraphicsUnit.Pixel);
+        using var fBadge = CardFont(8.2f, FontStyle.Bold);
+        using var fTitle = CardFont(10f, FontStyle.Bold);
+        using var fBody = CardFont(8.8f);
+        using var fMeta = CardFont(8f);
+        using var fBtn = CardFont(8.5f, FontStyle.Bold);
 
         string badge = string.IsNullOrWhiteSpace(_data.BadgeText) ? "Perch" : _data.BadgeText;
-        var badgeSize = TextRenderer.MeasureText(badge, fBadge);
-        var badgeRect = new Rectangle(tx, 14, Math.Min(160, badgeSize.Width + 10), 20);
-        using (var bp = CreateRoundedRect(badgeRect, 5))
+        var badgeSize = TextRenderer.MeasureText(
+            g,
+            badge,
+            fBadge,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        var badgeRect = new Rectangle(_tx, _badgeY, Math.Min(_badgeMaxW, badgeSize.Width + _badgePadX), _badgeH);
+        using (var bp = CreateRoundedRect(badgeRect, _badgeRadius))
         using (var bb = new SolidBrush(accentSoft))
             g.FillPath(bb, bp);
-        TextRenderer.DrawText(g, badge, fBadge, badgeRect, accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(
+            g,
+            badge,
+            fBadge,
+            badgeRect,
+            accent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
-        TextRenderer.DrawText(g, "刚刚", fMeta, new Rectangle(badgeRect.Right + 8, 15, 60, 18), muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(
+            g,
+            "刚刚",
+            fMeta,
+            new Rectangle(badgeRect.Right + _metaOffsetX, _metaY, _metaW, _metaH),
+            muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
         // Title
-        var titleRect = new Rectangle(tx, 38, contentW - 14, 22);
-        TextRenderer.DrawText(g, _data.Title, fTitle, titleRect, ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(
+            g,
+            _data.Title,
+            fTitle,
+            _titleRect,
+            ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
         // Body (2 lines)
-        var bodyRect = new Rectangle(tx, 62, contentW, 38);
-        TextRenderer.DrawText(g, _data.Body, fBody, bodyRect, ink2, TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(
+            g,
+            _data.Body,
+            fBody,
+            _bodyRect,
+            ink2,
+            TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
         // Optional matched reason tags
         string tagLine = BuildTagLine();
-        int btnY = h - 38;
         if (!string.IsNullOrWhiteSpace(tagLine))
         {
-            var tagRect = new Rectangle(tx, 102, contentW, 18);
-            TextRenderer.DrawText(g, tagLine, fMeta, tagRect, muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(
+                g,
+                tagLine,
+                fMeta,
+                _tagRect,
+                muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
         // Action buttons
-        _btnOpenRect = new Rectangle(tx, btnY, 84, 26);
-        using (var p1 = CreateRoundedRect(_btnOpenRect, 6))
+        bool isApp = string.Equals(_data.Category, "app", StringComparison.OrdinalIgnoreCase);
+        using (var p1 = CreateRoundedRect(_btnOpenRect, _btnRadius))
         using (var b1 = new SolidBrush(_hoverBtn == 2 ? ControlPaint.Dark(accent, 0.08f) : accent))
             g.FillPath(b1, p1);
-        TextRenderer.DrawText(g, "打开查看", fBtn, _btnOpenRect, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(
+            g,
+            isApp ? "打开 Perch" : "打开查看",
+            fBtn,
+            _btnOpenRect,
+            Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-        if (!string.IsNullOrWhiteSpace(_data.JumpUrl))
+        if (!_btnJumpRect.IsEmpty)
         {
             string jumpLabel = _data.Category == "pm" ? "去 B 站回复" : "去 B 站看";
-            _btnJumpRect = new Rectangle(_btnOpenRect.Right + 8, btnY, 90, 26);
-            using (var p2 = CreateRoundedRect(_btnJumpRect, 6))
+            using (var p2 = CreateRoundedRect(_btnJumpRect, _btnRadius))
             using (var b2 = new SolidBrush(_hoverBtn == 3 ? btnHover : btnBg))
                 g.FillPath(b2, p2);
-            using (var p2b = CreateRoundedRect(_btnJumpRect, 6))
+            using (var p2b = CreateRoundedRect(_btnJumpRect, _btnRadius))
             using (var pen2 = new Pen(border, 1f))
                 g.DrawPath(pen2, p2b);
-            TextRenderer.DrawText(g, jumpLabel, fBtn, _btnJumpRect, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        }
-        else
-        {
-            _btnJumpRect = Rectangle.Empty;
+            TextRenderer.DrawText(
+                g,
+                jumpLabel,
+                fBtn,
+                _btnJumpRect,
+                ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
         // Thin progress countdown strip at bottom
         double frac = Math.Clamp(1.0 - (_elapsedMs / (double)_totalMs), 0.0, 1.0);
-        int progW = (int)((w - 4) * frac);
+        int progW = (int)((w - _accentBarW) * frac);
         if (progW > 0)
         {
             using var pb = new SolidBrush(Color.FromArgb(140, accent));
-            g.FillRectangle(pb, 4, h - 3, progW, 3);
+            g.FillRectangle(pb, _accentBarW, h - _progH, progW, _progH);
         }
     }
 
     private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
     {
         var path = new GraphicsPath();
-        int d = radius * 2;
+        int rad = Math.Max(1, Math.Min(radius, Math.Min(r.Width, r.Height) / 2));
+        int d = rad * 2;
         path.AddArc(r.X, r.Y, d, d, 180, 90);
         path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -437,6 +573,9 @@ internal sealed class ToastCardManager
     private const int MarginBottom = 18;
     private const int CardGap = 10;
     private const int MaxVisible = 3;
+    private readonly Rectangle? _displayBounds;
+
+    public ToastCardManager(Rectangle? displayBounds) => _displayBounds = displayBounds;
 
     public void Show(
         ToastEventData data,
@@ -446,14 +585,18 @@ internal sealed class ToastCardManager
         Action<ToastEventData> onOpenApp,
         Action<ToastEventData> onOpenExternal)
     {
-        while (_active.Count >= MaxVisible)
+        if (_active.Count >= MaxVisible)
         {
-            var oldest = _active[0];
-            _active.RemoveAt(0);
-            try { oldest.Close(); } catch { }
+            // Keep Bilibili's three slots available even during an app burst.
+            int index = _active.FindIndex(card => card.IsApp);
+            if (index < 0 && data.Category == "app") return;
+            var victim = _active[Math.Max(0, index)];
+            victim.Close();
         }
 
-        var card = new ToastCardForm(data, port, http, fallbackIcon, onOpenApp, onOpenExternal);
+        var card = new ToastCardForm(WorkArea, data, port, http, fallbackIcon, onOpenApp, onOpenExternal);
+        _ = card.Handle;
+        card.SizeChanged += (_, _) => Reflow();
         card.FormClosed += (_, _) =>
         {
             _active.Remove(card);
@@ -465,18 +608,27 @@ internal sealed class ToastCardManager
         if (data.Sound) ToastChimePlayer.PlayGentleChime();
     }
 
+    private Rectangle WorkArea => (_displayBounds.HasValue ? Screen.FromRectangle(_displayBounds.Value) :
+        Screen.PrimaryScreen)?.WorkingArea ?? SystemInformation.WorkingArea;
+
     private void Reflow()
     {
-        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
-        int curBottom = area.Bottom - MarginBottom;
+        var area = WorkArea;
+        float baseScale = _active.Count > 0 && !_active[0].IsDisposed && _active[0].DeviceDpi > 0
+            ? _active[0].DeviceDpi / 96f
+            : 1f;
+        int marginRight = (int)Math.Round(MarginRight * baseScale);
+        int marginBottom = (int)Math.Round(MarginBottom * baseScale);
+        int cardGap = (int)Math.Round(CardGap * baseScale);
+        int curBottom = area.Bottom - marginBottom;
         for (int i = _active.Count - 1; i >= 0; i--)
         {
             var c = _active[i];
             if (c.IsDisposed) continue;
-            int x = area.Right - c.Width - MarginRight;
+            int x = area.Right - c.Width - marginRight;
             int y = curBottom - c.Height;
             c.Location = new Point(x, y);
-            curBottom = y - CardGap;
+            curBottom = y - cardGap;
         }
     }
 

@@ -114,6 +114,7 @@
   }
 
   function render() {
+    if (!PM.editing) P.resumeCardFocus();
     if (!el.pmMain || S.activeTab !== 'pm') return;
     if (!isLoggedIn()) {
       el.pmMain.innerHTML = `<div class="pm-gate-wrap"><div class="pm-gate">
@@ -896,6 +897,7 @@
   window.PerchPM = {
     render,
     selectRule,
+    isEditing: () => Boolean(PM.editing),
     openWeixinModal,
     onBootUpdate() {
       if (S.activeTab === 'pm' && !PM.editing) {

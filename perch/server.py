@@ -16,7 +16,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from perch import APP_NAME, APP_VERSION, SERVICE_SIGNATURE
-from perch import auth, bili_api, clues, db, network, notifiers, paths, pm_engine, scanner, weixin_ilink
+from perch import app_sources, auth, bili_api, clues, db, network, notifiers, paths, pm_engine, scanner, weixin_ilink
 from perch.scheduler import BackgroundScheduler
 
 _SCAN_LOCK = threading.Lock()
@@ -84,7 +84,7 @@ def _folder_views(conn):
     return current, enabled, values
 
 
-def _get_bootstrap_payload() -> dict:
+def _get_bootstrap_payload(*, include_apps: bool = False) -> dict:
     db.init_db()
     targets = db.list_targets_with_counts()
     settings = db.get_settings()
@@ -118,6 +118,8 @@ def _get_bootstrap_payload() -> dict:
         "pm_rules": pm_rules,
         "pm_presets": pm_engine.list_pm_presets(),
         "pm_unread_total": pm_unread_total,
+        "app_sources": app_sources.list_sources_summary() if include_apps else [],
+        "app_sources_available": include_apps,
         "weixin_status": weixin_ilink.get_status(),
         "settings": settings,
         "presets": list(clues.PRESETS.values()),
@@ -164,6 +166,13 @@ def _serve_proxied_image(url: str, *, thumb: bool = True) -> tuple[bytes, str]:
 class PerchHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def setup(self) -> None:
+        try:
+            self.request.settimeout(30.0)
+        except Exception:
+            pass
+        super().setup()
+
     def log_message(self, format: str, *args) -> None:
         return
 
@@ -175,10 +184,13 @@ class PerchHandler(BaseHTTPRequestHandler):
         local = self.server.server_address[0] in {"127.0.0.1", "::1"}
         allowed = {"127.0.0.1", "localhost", "[::1]"}
         port = self.server.server_port
+        req_path = urllib.parse.urlparse(self.path).path
+        sec_fetch = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if ((local and host not in {f"{h}:{port}" for h in allowed}
              and not (port == 80 and host in allowed))
                 or (origin and origin.lower() not in {"http://" + host, "https://" + host})
-                or (self.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"})):
+                or (req_path.startswith("/api/") and sec_fetch in {"cross-site", "same-site"})):
+            self.close_connection = True
             self.send_error(403, "Use the Perch window")
             return False
         return True
@@ -196,6 +208,8 @@ class PerchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -204,6 +218,8 @@ class PerchHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -226,28 +242,43 @@ class PerchHandler(BaseHTTPRequestHandler):
             ctype = ctype or "application/octet-stream"
         self._send_bytes(target.read_bytes(), ctype, status=200, cache_control="no-cache")
 
+    def _bootstrap(self) -> dict:
+        # Also used by scan, folder sync and legacy import responses.
+        return _get_bootstrap_payload(include_apps=app_sources.can_read_apps(self))
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
         try:
+            if path == "/api/apps" or path.startswith("/api/apps/"):
+                app_sources.handle_http(self, "GET", path, qs)
+                return
+
             if path == "/favicon.ico":
                 self._send_bytes(b"", "image/x-icon", status=204, cache_control="public, max-age=86400")
                 return
 
             if path == "/api/health":
                 targets = db.list_targets_with_counts()
-                unread_total = sum(int(t.get("unread_count") or 0) for t in targets)
+                video_unread = sum(int(t.get("unread_count") or 0) for t in targets)
+                pm_unread = db.get_pm_unread_total()
+                include_apps = app_sources.can_read_apps(self, allow_host=True)
+                app_unread = app_sources.get_app_unread_total() if include_apps else 0
+                unread_total = video_unread + pm_unread + app_unread
                 settings = db.get_settings()
+                instance_id = getattr(self.server, "instance_id", "")
                 self._send_json({
                     "ok": True,
                     "app": APP_NAME,
                     "service": SERVICE_SIGNATURE,
                     "version": APP_VERSION,
                     "pid": os.getpid(),
+                    **({"instance_id": instance_id} if instance_id else {}),
                     "port": self.server.server_port,
                     "unread_total": unread_total,
+                    "app_unread_total": app_unread,
                     "watching_count": sum(1 for t in targets if t.get("status") == "watching"),
                     "scheduler_paused": bool(settings.get("scheduler_paused", False)),
                     "close_to_tray": bool(settings.get("close_to_tray", True)),
@@ -261,17 +292,23 @@ class PerchHandler(BaseHTTPRequestHandler):
 
             if path == "/api/host/events":
                 after_seq = int(qs.get("after", ["0"])[0] or 0)
-                events, latest = notifiers.pop_host_events_since(after_seq)
                 targets = db.list_targets_with_counts()
+                video_unread = sum(int(t.get("unread_count") or 0) for t in targets)
                 pm_unread = db.get_pm_unread_total()
+                include_apps = app_sources.can_read_apps(self, allow_host=True)
+                events, latest = notifiers.pop_host_events_since(after_seq)
+                if not include_apps:
+                    events = [event for event in events if event["category"] != "app"]
+                app_unread = app_sources.get_app_unread_total() if include_apps else 0
                 settings = db.get_settings()
                 self._send_json({
                     "ok": True,
                     "events": events,
                     "latest_seq": latest,
-                    "unread_total": sum(int(t.get("unread_count") or 0) for t in targets) + pm_unread,
-                    "video_unread_total": sum(int(t.get("unread_count") or 0) for t in targets),
+                    "unread_total": video_unread + pm_unread + app_unread,
+                    "video_unread_total": video_unread,
                     "pm_unread_total": pm_unread,
+                    "app_unread_total": app_unread,
                     "watching_count": sum(1 for t in targets if t.get("status") == "watching"),
                     "scheduler_paused": bool(settings.get("scheduler_paused", False)),
                     "close_to_tray": bool(settings.get("close_to_tray", True)),
@@ -316,7 +353,7 @@ class PerchHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/bootstrap":
-                self._send_json(_get_bootstrap_payload())
+                self._send_json(self._bootstrap())
                 return
 
             if path == "/api/auth":
@@ -439,6 +476,10 @@ class PerchHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         try:
+            if path == "/api/apps" or path.startswith("/api/apps/"):
+                app_sources.handle_http(self, "POST", path, {})
+                return
+
             body = _read_body_json(self)
 
             if path == "/api/app-update":
@@ -474,7 +515,7 @@ class PerchHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "poll": poll_res,
                         "notify": notify_res,
-                        "bootstrap": _get_bootstrap_payload(),
+                        "bootstrap": self._bootstrap(),
                     })
                 finally:
                     _SCAN_IN_PROGRESS = False
@@ -521,7 +562,7 @@ class PerchHandler(BaseHTTPRequestHandler):
 
             if path == "/api/fav-folders/sync":
                 res = scanner.sync_enabled_fav_folders()
-                self._send_json({"ok": res.get("ok", True), "sync": res, "bootstrap": _get_bootstrap_payload()})
+                self._send_json({"ok": res.get("ok", True), "sync": res, "bootstrap": self._bootstrap()})
                 return
 
             if path.startswith("/api/fav-folders/") and path.endswith("/toggle"):
@@ -639,7 +680,7 @@ class PerchHandler(BaseHTTPRequestHandler):
                 if not legacy_path:
                     raise ValueError("请提供旧版 radar.db 路径")
                 res = db.import_legacy_radar_db(Path(legacy_path))
-                self._send_json({**res, "bootstrap": _get_bootstrap_payload()})
+                self._send_json({**res, "bootstrap": self._bootstrap()})
                 return
 
             if path == "/api/open-external":
@@ -668,6 +709,10 @@ class PerchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if path == "/api/apps" or path.startswith("/api/apps/"):
+                app_sources.handle_http(self, "PATCH", path, {})
+                return
+
             body = _read_body_json(self)
             if path.startswith("/api/targets/"):
                 tkey = urllib.parse.unquote(path[len("/api/targets/"):]).strip("/")
@@ -735,6 +780,10 @@ class PerchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if path == "/api/apps" or path.startswith("/api/apps/"):
+                app_sources.handle_http(self, "DELETE", path, {})
+                return
+
             if path.startswith("/api/targets/"):
                 tkey = urllib.parse.unquote(path[len("/api/targets/"):]).strip("/")
                 conn = db.get_conn()
@@ -769,6 +818,8 @@ def run_server(*, host: str = "127.0.0.1", port: int = 18968, no_scheduler: bool
     except Exception:
         pass
 
+    # None is standalone Web mode. A desktop host without a session fails closed.
+    app_session = os.environ.pop("PERCH_APP_SESSION", "") if os.environ.get("PERCH_DESKTOP_HOST") else None
     db.init_db()
     settings = db.get_settings()
     _apply_network_from_settings(settings)
@@ -781,6 +832,9 @@ def run_server(*, host: str = "127.0.0.1", port: int = 18968, no_scheduler: bool
         sched.start()
 
     server = ThreadingHTTPServer((host, port), PerchHandler)
+    server.app_session = app_session
+    # Optional, non-secret launch marker for a host or an isolated test runner.
+    server.instance_id = os.environ.pop("PERCH_INSTANCE_ID", "")
     _SERVER_REF["server"] = server
     actual_port = server.server_port
     print(

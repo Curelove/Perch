@@ -211,7 +211,10 @@ public sealed class PerchForm : Form
     private readonly ToolStripMenuItem _miPause;
     private readonly ToolStripMenuItem _miDnd;
     private readonly ToolStripMenuItem _miAutoStart;
-    private readonly ToastCardManager _toastManager = new();
+    private readonly ToastCardManager _toastManager;
+    private const string SessionHeader = "X-Perch-App-Session";
+    private readonly string _appSession = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+    private bool _pageReady;
 
     private WebView2? _webView;
     private Process? _backendProc;
@@ -225,7 +228,10 @@ public sealed class PerchForm : Form
     private int _activePort = 0;
     private int _lastEventSeq = 0;
     private string _lastToastTargetKey = "";
+    private string _lastToastPmRuleId = "";
+    private string _lastToastAppSourceId = "";
     private string _lastToastJumpUrl = "";
+    private string? _pendingFocusUrl;
 
     public PerchForm(PerchHostConfig cfg, string appDir, bool startMinimized, bool noActivate = false, Rectangle? overrideBounds = null)
     {
@@ -234,6 +240,7 @@ public sealed class PerchForm : Form
         _startMinimized = startMinimized;
         _noActivate = noActivate;
         _overrideBounds = overrideBounds;
+        _toastManager = new ToastCardManager(overrideBounds);
 
         _dataDir = ProfileSuffix.Length > 0
             ? Path.GetFullPath(Environment.GetEnvironmentVariable("PERCH_DATA_DIR")!)
@@ -244,7 +251,7 @@ public sealed class PerchForm : Form
         _logPath = Path.Combine(_dataDir, "host.log");
         _windowStatePath = Path.Combine(_dataDir, "window_state.json");
 
-        _http = new HttpClient(new HttpClientHandler { UseProxy = false })
+        _http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(5)
         };
@@ -299,10 +306,12 @@ public sealed class PerchForm : Form
         _miDnd = new ToolStripMenuItem("桌面免打扰") { CheckOnClick = true, Checked = false };
         _miDnd.Click += async (_, _) => await SetDesktopDndAsync(_miDnd.Checked);
 
+        bool isIsolatedProfile = ProfileSuffix.Length > 0;
         _miAutoStart = new ToolStripMenuItem("开机自动启动")
         {
-            CheckOnClick = true,
-            Checked = IsAutoStartEnabled()
+            CheckOnClick = !isIsolatedProfile,
+            Enabled = !isIsolatedProfile,
+            Checked = !isIsolatedProfile && IsAutoStartEnabled()
         };
         _miAutoStart.Click += async (_, _) => await SetAutoStartAsync(_miAutoStart.Checked);
 
@@ -476,6 +485,8 @@ public sealed class PerchForm : Form
                 {
                     _shownTrayTipOnce = true;
                     _lastToastTargetKey = "";
+                    _lastToastPmRuleId = "";
+                    _lastToastAppSourceId = "";
                     _lastToastJumpUrl = "";
                     _trayIcon.ShowBalloonTip(
                         3500,
@@ -499,35 +510,55 @@ public sealed class PerchForm : Form
         };
     }
 
-    private void ShowMainWindow(string? focusTargetKey = null, string? focusPmRuleId = null)
+    private static string? BuildFocusPath(string? focusTargetKey, string? focusPmRuleId, string? focusAppSourceId)
+    {
+        if (!string.IsNullOrWhiteSpace(focusAppSourceId))
+            return $"/?tab=apps&source={Uri.EscapeDataString(focusAppSourceId)}";
+        if (!string.IsNullOrWhiteSpace(focusPmRuleId))
+            return $"/?tab=pm&pm_rule={Uri.EscapeDataString(focusPmRuleId)}";
+        if (!string.IsNullOrWhiteSpace(focusTargetKey))
+            return $"/?focus={Uri.EscapeDataString(focusTargetKey)}";
+        return null;
+    }
+
+    private void ShowMainWindow(string? focusTargetKey = null, string? focusPmRuleId = null, string? focusAppSourceId = null)
     {
         if (IsDisposed) return;
         ShowInTaskbar = true;
         Show();
         if (WindowState == FormWindowState.Minimized)
             WindowState = FormWindowState.Normal;
-        NativeWin32.ForceForeground(Handle);
+        if (!_noActivate) NativeWin32.ForceForeground(Handle);
 
-        if (_webView?.CoreWebView2 != null && _activePort > 0)
-        {
-            if (!string.IsNullOrWhiteSpace(focusPmRuleId))
-            {
-                string url = $"http://127.0.0.1:{_activePort}/?tab=pm&pm_rule={Uri.EscapeDataString(focusPmRuleId)}";
-                _webView.CoreWebView2.Navigate(url);
-            }
-            else if (!string.IsNullOrWhiteSpace(focusTargetKey))
-            {
-                string url = $"http://127.0.0.1:{_activePort}/?focus={Uri.EscapeDataString(focusTargetKey)}";
-                _webView.CoreWebView2.Navigate(url);
-            }
-        }
+        string? focusPath = BuildFocusPath(focusTargetKey, focusPmRuleId, focusAppSourceId);
+        if (focusPath == null) return;
+
+        _pendingFocusUrl = focusPath;
+        DeliverPendingFocus();
+    }
+
+    private void DeliverPendingFocus()
+    {
+        var core = _webView?.CoreWebView2;
+        if (!_pageReady || core == null || _pendingFocusUrl == null) return;
+        // Never navigate a live document. Wait for the page and its first bootstrap.
+        core.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "perch-focus", path = _pendingFocusUrl }));
+        _pendingFocusUrl = null;
     }
 
     private void OnToastClicked()
     {
-        if (!string.IsNullOrWhiteSpace(_lastToastTargetKey))
+        if (!string.IsNullOrWhiteSpace(_lastToastAppSourceId))
         {
-            ShowMainWindow(_lastToastTargetKey);
+            ShowMainWindow(focusAppSourceId: _lastToastAppSourceId);
+        }
+        else if (!string.IsNullOrWhiteSpace(_lastToastPmRuleId))
+        {
+            ShowMainWindow(focusPmRuleId: _lastToastPmRuleId);
+        }
+        else if (!string.IsNullOrWhiteSpace(_lastToastTargetKey))
+        {
+            ShowMainWindow(focusTargetKey: _lastToastTargetKey);
         }
         else if (!string.IsNullOrWhiteSpace(_lastToastJumpUrl))
         {
@@ -579,9 +610,8 @@ public sealed class PerchForm : Form
             StartHostEventPoller();
 
             await EnsureWebViewAsync();
-            string url = $"http://127.0.0.1:{port}/";
             ShowLoading("正在加载界面…");
-            _webView!.CoreWebView2.Navigate(url);
+            _webView!.CoreWebView2.Navigate($"http://127.0.0.1:{port}/");
         }
         catch (Exception ex)
         {
@@ -624,11 +654,31 @@ public sealed class PerchForm : Form
         s.IsZoomControlEnabled = true;
 
         bool LocalPage(Uri uri) => uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port == _activePort;
+        // The host owns the credential. Never put it in a URL, JS, storage or a sender request.
+        var core = _webView.CoreWebView2;
+        core.AddWebResourceRequestedFilter("http://127.0.0.1:*/api/*", CoreWebView2WebResourceContext.All,
+            CoreWebView2WebResourceRequestSourceKinds.Document);
+        core.WebResourceRequested += (_, e) =>
+        {
+            if (_backendProc is not { HasExited: false } ||
+                !Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) || !LocalPage(uri) ||
+                !Uri.TryCreate(core.Source, UriKind.Absolute, out var page) || !LocalPage(page)) return;
+            string path = uri.AbsolutePath;
+            if (path is "/api/bootstrap" or "/api/scan-all" or "/api/fav-folders/sync" or "/api/import-legacy" or "/api/apps"
+                || (path.StartsWith("/api/apps/", StringComparison.Ordinal) && !path.EndsWith("/events", StringComparison.Ordinal)))
+                e.Request.Headers.SetHeader(SessionHeader, _appSession);
+        };
         _webView.CoreWebView2.WebMessageReceived += (_, e) =>
         {
             if (_reallyExiting || !Uri.TryCreate(e.Source, UriKind.Absolute, out var origin) || !LocalPage(origin)) return;
             string msg;
             try { msg = e.TryGetWebMessageAsString(); } catch { return; }
+            if (msg == "perch-ready")
+            {
+                _pageReady = true;
+                DeliverPendingFocus();
+                return;
+            }
             const string prefix = "perch-update:";
             if (!msg.StartsWith(prefix, StringComparison.Ordinal) ||
                 !Guid.TryParseExact(msg.Substring(prefix.Length), "N", out var id)) return;
@@ -650,6 +700,7 @@ public sealed class PerchForm : Form
         _webView.CoreWebView2.NavigationStarting += (_, e) =>
         {
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || !LocalPage(uri)) e.Cancel = true;
+            else _pageReady = false;
         };
         _webView.CoreWebView2.NewWindowRequested += (_, e) =>
         {
@@ -725,7 +776,17 @@ public sealed class PerchForm : Form
         psi.ArgumentList.Add(port.ToString());
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PERCH_DESKTOP_HOST"] = "1";
+        psi.Environment["PERCH_APP_SESSION"] = _appSession;
+        // Public correlation ID only. A venv launcher and its server can have different PIDs.
+        string instanceId = Guid.NewGuid().ToString("N");
+        psi.Environment["PERCH_INSTANCE_ID"] = instanceId;
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
+        if (ProfileSuffix.Length > 0 && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PERCH_SECRET_DIR")))
+        {
+            string isolatedSecretDir = Path.Combine(_dataDir, "secrets");
+            Directory.CreateDirectory(isolatedSecretDir);
+            psi.Environment["PERCH_SECRET_DIR"] = isolatedSecretDir;
+        }
 
         AppendLog($"[{DateTime.Now:HH:mm:ss}] Spawning: {pyExe} {cliScript} serve --port {port}");
 
@@ -753,7 +814,7 @@ public sealed class PerchForm : Form
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
-            if (await ProbeHealthAsync(port)) return port;
+            if (await ProbeHealthAsync(port, instanceId) && !proc.HasExited) return port;
             if (proc.HasExited)
                 throw new Exception($"后端进程提前退出（退出码 {proc.ExitCode}）。");
             ShowLoading($"正在唤醒本地雷达引擎… {sw.Elapsed.TotalSeconds:0.0}s");
@@ -770,9 +831,12 @@ public sealed class PerchForm : Form
             {
                 try
                 {
-                    if (_activePort > 0)
+                    if (_activePort > 0 && _backendProc is { HasExited: false })
                     {
-                        using var resp = await _http.GetAsync($"http://127.0.0.1:{_activePort}/api/host/events?after={_lastEventSeq}", _cts.Token);
+                        using var request = new HttpRequestMessage(HttpMethod.Get,
+                            $"http://127.0.0.1:{_activePort}/api/host/events?after={_lastEventSeq}");
+                        request.Headers.Add(SessionHeader, _appSession);
+                        using var resp = await _http.SendAsync(request, _cts.Token);
                         if (resp.IsSuccessStatusCode)
                         {
                             string json = await resp.Content.ReadAsStringAsync(_cts.Token);
@@ -814,6 +878,7 @@ public sealed class PerchForm : Form
                                         AvatarUrl = ev.TryGetProperty("avatar_url", out var avEl) ? (avEl.GetString() ?? "") : "",
                                         TargetKey = ev.TryGetProperty("target_key", out var tkEl) ? (tkEl.GetString() ?? "") : "",
                                         PmRuleId = ev.TryGetProperty("pm_rule_id", out var pmEl) ? (pmEl.GetString() ?? "") : "",
+                                        AppSourceId = ev.TryGetProperty("app_source_id", out var appEl) ? (appEl.GetString() ?? "") : "",
                                         JumpUrl = ev.TryGetProperty("jump_url", out var juEl) ? (juEl.GetString() ?? "") : "",
                                         Sound = !ev.TryGetProperty("sound", out var sndEl) || sndEl.GetBoolean(),
                                         DurationSec = ev.TryGetProperty("duration_sec", out var durEl) ? durEl.GetInt32() : 8,
@@ -827,27 +892,35 @@ public sealed class PerchForm : Form
                                             if (!string.IsNullOrWhiteSpace(s)) td.Tags.Add(s);
                                         }
                                     }
+                                    if (string.Equals(td.Category, "app", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (dnd && !(ev.TryGetProperty("bypass_dnd", out var bypass) && bypass.GetBoolean()))
+                                            continue;
+                                        td.JumpUrl = "";
+                                    }
                                     if (!IsDisposed)
                                     {
                                         BeginInvoke(() =>
                                         {
                                             _lastToastTargetKey = td.TargetKey;
+                                            _lastToastPmRuleId = td.PmRuleId;
+                                            _lastToastAppSourceId = td.AppSourceId;
                                             _lastToastJumpUrl = td.JumpUrl;
                                             _toastManager.Show(
                                                 td,
                                                 _activePort,
                                                 _http,
                                                 Icon,
-                                                onOpenApp: d => ShowMainWindow(d.TargetKey, d.PmRuleId),
+                                                onOpenApp: d => ShowMainWindow(d.TargetKey, d.PmRuleId, d.AppSourceId),
                                                 onOpenExternal: d =>
                                                 {
-                                                    if (!string.IsNullOrWhiteSpace(d.JumpUrl))
+                                                    if (!string.Equals(d.Category, "app", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(d.JumpUrl))
                                                     {
                                                         OpenExternal(d.JumpUrl);
                                                     }
                                                     else
                                                     {
-                                                        ShowMainWindow(d.TargetKey, d.PmRuleId);
+                                                        ShowMainWindow(d.TargetKey, d.PmRuleId, d.AppSourceId);
                                                     }
                                                 });
                                         });
@@ -857,7 +930,7 @@ public sealed class PerchForm : Form
                         }
                     }
                 }
-                catch (OperationCanceledException) { break; }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
                 catch { }
                 try { await Task.Delay(2500, _cts.Token); } catch { break; }
             }
@@ -926,6 +999,7 @@ public sealed class PerchForm : Form
 
     private async Task SetAutoStartAsync(bool enable)
     {
+        if (ProfileSuffix.Length > 0) return;
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, true);
@@ -950,14 +1024,16 @@ public sealed class PerchForm : Form
         catch { }
     }
 
-    private async Task<bool> ProbeHealthAsync(int port)
+    private async Task<bool> ProbeHealthAsync(int port, string instanceId)
     {
         try
         {
             using var resp = await _http.GetAsync($"http://127.0.0.1:{port}/api/health");
             if (!resp.IsSuccessStatusCode) return false;
             string body = await resp.Content.ReadAsStringAsync();
-            return body.Contains(ServiceSignature, StringComparison.OrdinalIgnoreCase);
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.GetProperty("service").GetString() == ServiceSignature &&
+                doc.RootElement.GetProperty("instance_id").GetString() == instanceId;
         }
         catch { return false; }
     }

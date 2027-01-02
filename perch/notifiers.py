@@ -180,6 +180,9 @@ CHANNEL_CATALOG = [
 # In-memory event queue consumed by Windows Tray Host (/api/host/events)
 _HOST_EVENT_LOCK = threading.Lock()
 _HOST_EVENTS: deque[dict] = deque(maxlen=60)
+# App cards get their own budget (one visible stack). Bursts can replace only
+# other app cards. Durable records and unread counts live in SQLite.
+_HOST_APP_EVENTS: deque[dict] = deque(maxlen=3)
 _HOST_EVENT_SEQ = 0
 
 
@@ -189,6 +192,7 @@ def push_host_toast_event(
     *,
     target_key: str = "",
     pm_rule_id: str = "",
+    app_source_id: str = "",
     jump_url: str = "",
     category: str = "video",
     badge_text: str = "",
@@ -210,26 +214,37 @@ def push_host_toast_event(
             "seq": _HOST_EVENT_SEQ,
             "kind": "toast",
             "category": str(category or "video"),
-            "badge_text": str(badge_text or ("私信提醒" if category == "pm" else "测试提醒" if category == "test" else "蹲更提醒")),
+            "badge_text": str(badge_text or ("私信提醒" if category == "pm" else "应用提醒" if category == "app" else "测试提醒" if category == "test" else "蹲更提醒")),
             "title": str(title or "Perch · 蹲到新更新")[:80],
             "body": str(body or "")[:240],
             "avatar_url": str(avatar_url or ""),
             "tags": [str(t)[:28] for t in (tags or [])[:3]],
             "target_key": str(target_key or ""),
             "pm_rule_id": str(pm_rule_id or ""),
+            "app_source_id": str(app_source_id or ""),
             "jump_url": str(jump_url or ""),
             "sound": bool(settings.get("desktop_sound", True)),
             "duration_sec": max(4, min(20, int(settings.get("desktop_card_duration_sec") or 8))),
             "theme": str(settings.get("theme") or "light"),
             "ts": db.now_ts(),
         }
-        _HOST_EVENTS.append(ev)
+        if ev["category"] == "app":
+            if force_bypass_dnd:
+                ev["bypass_dnd"] = True
+            _HOST_APP_EVENTS.append(ev)
+        else:
+            _HOST_EVENTS.append(ev)
         return ev
 
 
 def pop_host_events_since(after_seq: int = 0) -> tuple[list[dict], int]:
     with _HOST_EVENT_LOCK:
-        items = [e for e in _HOST_EVENTS if int(e["seq"]) > int(after_seq)]
+        # One cursor across both queues. Never advance it past a concurrent push.
+        after = int(after_seq)
+        items = [e for e in _HOST_EVENTS if e["seq"] > after]
+        if _HOST_APP_EVENTS and _HOST_APP_EVENTS[-1]["seq"] > after:
+            items.extend(e for e in _HOST_APP_EVENTS if e["seq"] > after)
+            items.sort(key=lambda e: e["seq"])
         return items, _HOST_EVENT_SEQ
 
 
